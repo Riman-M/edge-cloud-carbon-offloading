@@ -1,0 +1,11 @@
+site,pue,source
+edge-CISO,1.56,Uptime Institute Global Data Center Survey 2024 (global average annual PUE)
+edge-ERCO,1.56,Uptime Institute Global Data Center Survey 2024 (global average annual PUE)
+edge-PJM,1.56,Uptime Institute Global Data Center Survey 2024 (global average annual PUE)
+edge-NYISO,1.56,Uptime Institute Global Data Center Survey 2024 (global average annual PUE)
+edge-ISNE,1.56,Uptime Institute Global Data Center Survey 2024 (global average annual PUE)
+edge-FPL,1.56,Uptime Institute Global Data Center Survey 2024 (global average annual PUE)
+edge-BPAT,1.56,Uptime Institute Global Data Center Survey 2024 (global average annual PUE)
+cloud-westus,1.17,Microsoft reported actual PUE for the Americas (no California fact sheet published)
+cloud-southcentralus,1.307,Microsoft Texas (South Central US) fact sheet Jan to Dec 2022
+cloud-eastus,1.144,Microsoft Virginia (East US and East US 2) fact sheet Jan to Dec 2022

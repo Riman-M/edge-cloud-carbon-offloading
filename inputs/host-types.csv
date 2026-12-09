@@ -1,0 +1,3 @@
+host_type,spec_result,model,chips,cores,ssj_ops_100
+edge,power_ssj2008-20240716-01419,Dell PowerEdge XR8620T (1 x Intel Xeon Gold 6433N),1,32,4333105
+cloud,power_ssj2008-20230606-01274,HPE ProLiant DL380 Gen11 (2 x Intel Xeon Gold 6438Y+),2,64,7825517

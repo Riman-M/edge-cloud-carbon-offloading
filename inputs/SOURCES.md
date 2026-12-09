@@ -27,3 +27,22 @@ Every file in this folder was entered by hand or set as configuration. None is p
 - Edge sites: one county per grid region, identified by its Census GEOID. The counties follow the placement rule in the design note and are checked against EIA Form 861 (2021) by scripts/check_sites.py (results/site-check.csv). Coordinates are the county internal points from the US Census Bureau 2021 Gazetteer county file.
 - Cloud sites: the three Azure regions located inside a grid region of the study (West US in CISO, South Central US in ERCO, East US in PJM). Coordinates come from azure-region-coordinates.csv.
 - This file is configuration, not measured data.
+
+## host-types.csv and specpower-curves.csv
+
+- Content: for the edge and cloud host types, the SPECpower_ssj2008 result used, enabled chips and cores, ssj_ops at 100 percent load, and average active power at active idle and at each load decile.
+- Sources:
+  edge: https://www.spec.org/power_ssj2008/results/res2024q3/power_ssj2008-20240716-01419.html
+  cloud: https://www.spec.org/power_ssj2008/results/res2023q2/power_ssj2008-20230606-01274.html
+- How it was entered: typed in by hand on 9 December 2026 from the published result pages.
+- Check: compare each row with the "Benchmark Results Summary" table of the result page.
+
+## pue.csv
+
+- Content: PUE of each site.
+- Edge sites: 1.56, the global average annual PUE in the Uptime Institute Global Data Center Survey 2024.
+- East US: 1.144, Microsoft Virginia (East US and East US 2) datacenter fact sheet, January to December 2022.
+- South Central US: 1.307, Microsoft Texas (South Central US) datacenter fact sheet, January to December 2022.
+- West US: 1.17, Microsoft's reported actual PUE for the Americas (Microsoft Azure blog, April 2022). Microsoft publishes no fact sheet for California.
+- How it was entered: typed in by hand on 9 December 2026.
+- The control level of the experiment (edge PUE equal to the nearest cloud) is computed in code, not stored here.

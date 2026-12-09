@@ -16,8 +16,6 @@ import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
 
-from .engine import SLOT_S
-
 
 def estimate_matrix(world, tasks) -> np.ndarray:
     return np.vstack([world.carbon_estimate(tasks, k) for k in range(len(tasks))])

@@ -23,7 +23,7 @@ class Context:
     rtt: np.ndarray
     horizon: int
     hours: int
-    draws: dict        # seed -> (counts, home_of, volume_of)
+    fraction: float
     site_sets: dict    # seed -> list of Site with that replicate's fleet
     ci: np.ndarray | None
 
@@ -66,12 +66,9 @@ def prepare(window, fraction, seeds, held_out=False, latency_robustness=False,
     curves = pd.read_csv("inputs/specpower-curves.csv")
     pue_csv = pd.read_csv("inputs/pue.csv")
     edge_cores = int(meta.loc[meta["host_type"] == "edge", "cores"].iloc[0])
-    draws, site_sets, fleet_rows = {}, {}, []
+    site_sets, fleet_rows = {}, []
     for seed in range(seeds):
-        counts = thin(arrivals, fraction, seed)
-        home_of = home_sites(functions, n_edge, seed)
-        volume_of = mixed_volumes(functions, seed)
-        draws[seed] = (counts, home_of, volume_of)
+        counts, home_of, volume_of = draw(arrivals, functions, n_edge, fraction, seed)
         t = build_tasks(arrivals, functions, counts, first_day, 1.0, "1kB", 0.0,
                         home_of, volume_of, seed)
         peak = local_peak(t, n_edge, horizon)
@@ -81,6 +78,7 @@ def prepare(window, fraction, seeds, held_out=False, latency_robustness=False,
         for n, h, pk in zip(names[:n_edge], hosts, peak):
             fleet_rows.append({"seed": seed, "site": n, "hosts": int(h), "peak_core_seconds": pk})
         print(f"seed {seed}: {len(t)} tasks at full load; edge hosts {fleet}", flush=True)
+        del t, counts
     Path("results").mkdir(exist_ok=True)
     pd.DataFrame(fleet_rows).to_csv(Path("results") / f"fleet-{window}.csv", index=False)
 
@@ -89,11 +87,21 @@ def prepare(window, fraction, seeds, held_out=False, latency_robustness=False,
         paths = {r: carbon_dir / f"{r}_lifecycle_emissions.csv" for r in regions}
         ci = load_carbon(paths, start, hours, ci_column)
     return Context(window, first_day, functions, arrivals, names, regions, n_edge, rtt,
-                   horizon, hours, draws, site_sets, ci)
+                   horizon, hours, fraction, site_sets, ci)
 
 
-def tasks_for(ctx: Context, seed, load, data):
-    counts, home_of, volume_of = ctx.draws[seed]
+def draw(arrivals, functions, n_edge, fraction, seed):
+    """The random draws of one replicate. Seeded, so recomputing gives the same result."""
+    return (thin(arrivals, fraction, seed), home_sites(functions, n_edge, seed),
+            mixed_volumes(functions, seed))
+
+
+def replicate(ctx: Context, seed):
+    return draw(ctx.arrivals, ctx.functions, ctx.n_edge, ctx.fraction, seed)
+
+
+def tasks_for(ctx: Context, seed, load, data, drawn=None):
+    counts, home_of, volume_of = drawn if drawn is not None else replicate(ctx, seed)
     return build_tasks(ctx.arrivals, ctx.functions, counts, ctx.first_day, load, data, 0.0,
                        home_of, volume_of, seed)
 

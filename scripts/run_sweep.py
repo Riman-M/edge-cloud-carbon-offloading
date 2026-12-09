@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sim import network                                          # noqa: E402
 from sim.engine import World, account                            # noqa: E402
-from sim.experiment import edge_utilisation, prepare, tasks_for  # noqa: E402
+from sim.experiment import edge_utilisation, prepare, replicate, tasks_for  # noqa: E402
 from sim.fast import place_fast                                  # noqa: E402
 from sim.scenario import DATA_LEVELS, LOAD_LEVELS, nearest_cloud_pue  # noqa: E402
 
@@ -72,12 +72,13 @@ def main() -> None:
 
     rows = []
     for seed in range(args.seeds):
+        drawn = replicate(ctx, seed)
         base_sites = ctx.site_sets[seed]
         pue_sites = {"survey": base_sites, "nearest-cloud": nearest_cloud_pue(base_sites, ctx.rtt)}
         for load in LOAD_LEVELS:
             cache = {}
             for data in DATA_CHOICES:
-                t = tasks_for(ctx, seed, load, data)
+                t = tasks_for(ctx, seed, load, data, drawn)
                 for allowance in ALLOWANCES_MS:
                     t.budget_ms = t.work_s * 1000.0 + allowance
                     for net in NET_MODELS:
@@ -114,6 +115,7 @@ def main() -> None:
                                     **{k: val for k, val in r.items() if k != "sites"},
                                 })
             print(f"seed {seed} load {load}: {len(rows)} runs done", flush=True)
+        del drawn
 
     suffix = "-latency-robustness" if args.latency_robustness else ""
     out = Path("results") / f"sweep-{args.window}{suffix}.csv"

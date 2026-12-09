@@ -24,10 +24,19 @@ def trace():
 def test_thinning_is_nested_and_seeded(trace):
     _, arrivals = trace
     a, b = thin(arrivals, 0.3, seed=7), thin(arrivals, 0.3, seed=7)
+
+    def dense(level):
+        out = np.zeros(len(arrivals), dtype=np.int64)
+        idx, val = a[level]
+        out[idx] = val
+        return out
+
     for level in (1.0, 0.5, 0.25):
-        assert np.array_equal(a[level], b[level])
-    assert np.all(a[0.5] <= a[1.0]) and np.all(a[0.25] <= a[0.5])
-    assert np.all(a[1.0] <= arrivals["count"].to_numpy())
+        assert np.array_equal(a[level][0], b[level][0])
+        assert np.array_equal(a[level][1], b[level][1])
+        assert np.all(a[level][1] > 0)              # only rows that keep a task
+    assert np.all(dense(0.5) <= dense(1.0)) and np.all(dense(0.25) <= dense(0.5))
+    assert np.all(dense(1.0) <= arrivals["count"].to_numpy())
 
 
 def test_functions_of_one_app_share_a_home(trace):

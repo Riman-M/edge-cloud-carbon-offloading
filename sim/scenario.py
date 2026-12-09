@@ -40,17 +40,26 @@ class Workload:
 
 
 def thin(arrivals: pd.DataFrame, fraction: float, seed: int) -> dict:
-    """Nested binomial thinning of per-minute counts for every load level."""
+    """Nested binomial thinning of per-minute counts for every load level.
+
+    Returns, per load level, the arrivals rows that keep at least one task and
+    their thinned counts. Storing only those rows keeps memory small, since at
+    small fractions almost every row thins to zero.
+    """
     if not 0 < fraction <= 1:
         raise ValueError("thinning fraction must be in (0, 1]")
     rng = np.random.default_rng([seed, 1])
-    counts = {}
-    current = rng.binomial(arrivals["count"].to_numpy(np.int64), fraction)
-    counts[1.0] = current
+    full = rng.binomial(arrivals["count"].to_numpy(np.int64), fraction)
+    idx = np.nonzero(full)[0]
+    val = full[idx].astype(np.int64)
+    del full
+    out = {1.0: (idx, val)}
     for level, prev in ((0.5, 1.0), (0.25, 0.5)):
-        current = rng.binomial(counts[prev], level / prev)
-        counts[level] = current
-    return counts
+        p_idx, p_val = out[prev]
+        v = rng.binomial(p_val, level / prev)
+        keep = v > 0
+        out[level] = (p_idx[keep], v[keep])
+    return out
 
 
 def home_sites(functions: pd.DataFrame, n_edge: int, seed: int) -> dict:
@@ -73,10 +82,8 @@ def mixed_volumes(functions: pd.DataFrame, seed: int) -> dict:
 def build_tasks(arrivals, functions, counts, first_day, load, data_level, allowance_ms,
                 home_of, volume_of, seed) -> Tasks:
     """Expand thinned counts into tasks, sorted by slot, random order within a slot."""
-    c = counts[load]
-    keep = c > 0
-    reps = c[keep]
-    rows = arrivals.loc[keep, ["day", "minute", "function_id"]].reset_index(drop=True)
+    idx, reps = counts[load]
+    rows = arrivals[["day", "minute", "function_id"]].iloc[idx].reset_index(drop=True)
 
     # look values up once per arrivals row, then repeat per task (saves memory)
     dur = functions[["day", "function_id", "avg_duration_ms"]]

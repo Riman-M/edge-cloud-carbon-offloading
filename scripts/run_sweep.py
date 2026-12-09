@@ -29,7 +29,7 @@ from sim import network                                         # noqa: E402
 from sim.engine import SLOT_S, World, account                   # noqa: E402
 from sim.fast import place_fast                                 # noqa: E402
 from sim.scenario import (DATA_LEVELS, LOAD_LEVELS, WINDOWS, build_tasks, home_sites,  # noqa: E402
-                          horizon_slots, load_carbon, local_peak, make_sites,
+                          load_carbon, local_peak, make_sites,
                           mixed_volumes, nearest_cloud_pue, thin)
 
 ALLOWANCES_MS = (0.0, 20.0, 40.0, 80.0)
@@ -84,8 +84,13 @@ def main() -> None:
     horizon = 7 * 1440 + int(np.ceil(longest_s / SLOT_S)) + 1
     hours = int(np.ceil(horizon / 60)) + 1
 
-    # thinning, home sites and fleet sizing from the local-only peak at full load
-    draws, peak = {}, np.zeros(n_edge)
+    # thinning and home sites per replicate; each replicate sizes its own edge fleet
+    # from its local-only peak at full load, fixed across all its policies and levels
+    meta = pd.read_csv("inputs/host-types.csv")
+    curves = pd.read_csv("inputs/specpower-curves.csv")
+    pue_csv = pd.read_csv("inputs/pue.csv")
+    edge_cores = int(meta.loc[meta["host_type"] == "edge", "cores"].iloc[0])
+    draws, site_sets, fleet_rows = {}, {}, []
     for seed in range(args.seeds):
         counts = thin(arrivals, args.fraction, seed)
         home_of = home_sites(functions, n_edge, seed)
@@ -93,27 +98,19 @@ def main() -> None:
         draws[seed] = (counts, home_of, volume_of)
         t = build_tasks(arrivals, functions, counts, first_day, 1.0, "1kB", 0.0,
                         home_of, volume_of, seed)
-        peak = np.maximum(peak, local_peak(t, n_edge, horizon))
-        print(f"seed {seed}: {len(t)} tasks at full load", flush=True)
-
-    meta = pd.read_csv("inputs/host-types.csv")
-    curves = pd.read_csv("inputs/specpower-curves.csv")
-    edge_cores = int(meta.loc[meta["host_type"] == "edge", "cores"].iloc[0])
-    hosts = np.maximum(np.ceil(peak / (edge_cores * SLOT_S) - 1e-9), 1).astype(int)
-    fleet = {n: int(h) for n, h in zip(names[:n_edge], hosts)}
-    pd.DataFrame({"site": names[:n_edge], "hosts": hosts, "peak_core_seconds": peak}).to_csv(
-        Path("results") / f"fleet-{args.window}.csv", index=False)
-    print("edge hosts:", fleet, flush=True)
-
-    sites = make_sites(sites_csv, pd.read_csv("inputs/pue.csv"), meta, curves, regions, fleet)
-    if any(s.role == "edge" and s.region != regions.index(sites_csv.loc[i, "grid_region"])
-           for i, s in enumerate(sites)):
-        raise SystemExit("ERROR: site regions are inconsistent")
+        peak = local_peak(t, n_edge, horizon)
+        hosts = np.maximum(np.ceil(peak / (edge_cores * SLOT_S) - 1e-9), 1).astype(int)
+        fleet = {n: int(h) for n, h in zip(names[:n_edge], hosts)}
+        site_sets[seed] = make_sites(sites_csv, pue_csv, meta, curves, regions, fleet)
+        for n, h, pk in zip(names[:n_edge], hosts, peak):
+            fleet_rows.append({"seed": seed, "site": n, "hosts": int(h), "peak_core_seconds": pk})
+        print(f"seed {seed}: {len(t)} tasks at full load; edge hosts {fleet}", flush=True)
+    pd.DataFrame(fleet_rows).to_csv(Path("results") / f"fleet-{args.window}.csv", index=False)
 
     if args.dry_run:
         t = build_tasks(arrivals, functions, draws[0][0], first_day, 1.0, "1kB", 80.0,
                         draws[0][1], draws[0][2], 0)
-        w = World(sites=sites, rtt_ms=rtt, ci=np.zeros((len(regions), hours)),
+        w = World(sites=site_sets[0], rtt_ms=rtt, ci=np.zeros((len(regions), hours)),
                   net_j_per_byte=0.0, horizon_slots=horizon)
         a = time.time()
         place_fast(w, t, "latency-greedy")
@@ -128,9 +125,10 @@ def main() -> None:
     policies = [(p_, None, None) for p_ in BASE_POLICIES]
     policies += [("drift-plus-penalty", v, tg) for v in args.dpp_v for tg in args.dpp_target]
     rows = []
-    cap_week = {i: s.capacity * 7 * 1440 for i, s in enumerate(sites) if s.role == "edge"}
     for seed in range(args.seeds):
         counts, home_of, volume_of = draws[seed]
+        sites = site_sets[seed]
+        cap_week = {i: s.capacity * 7 * 1440 for i, s in enumerate(sites) if s.role == "edge"}
         for load in LOAD_LEVELS:
             for data in DATA_CHOICES:
                 base = build_tasks(arrivals, functions, counts, first_day, load, data, 0.0,
@@ -153,6 +151,7 @@ def main() -> None:
                                     "network_model": net, "edge_pue": pue_level,
                                     "latency_model": "robustness" if args.latency_robustness else "fitted",
                                     "policy": name, "dpp_v": v, "dpp_target": tg,
+                                    "edge_hosts_total": sum(s.hosts for s in sites if s.role == "edge"),
                                     "edge_mean_utilisation": edge_util,
                                     **{k: val for k, val in r.items() if k != "sites"},
                                 })

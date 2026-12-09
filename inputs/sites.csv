@@ -1,0 +1,11 @@
+site,role,grid_region,coordinate_source,coordinate_key
+edge-CISO,edge,CISO,census-county,06073
+edge-ERCO,edge,ERCO,census-county,48201
+edge-PJM,edge,PJM,census-county,17031
+edge-NYISO,edge,NYISO,census-county,36061
+edge-ISNE,edge,ISNE,census-county,25025
+edge-FPL,edge,FPL,census-county,12086
+edge-BPAT,edge,BPAT,census-county,53061
+cloud-westus,cloud,CISO,azure-region,westus
+cloud-southcentralus,cloud,ERCO,azure-region,southcentralus
+cloud-eastus,cloud,PJM,azure-region,eastus

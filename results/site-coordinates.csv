@@ -1,0 +1,11 @@
+site,role,grid_region,label,latitude,longitude
+edge-CISO,edge,CISO,"San Diego County, CA",33.023604,-116.776117
+edge-ERCO,edge,ERCO,"Harris County, TX",29.857273,-95.393037
+edge-PJM,edge,PJM,"Cook County, IL",41.894294,-87.645455
+edge-NYISO,edge,NYISO,"New York County, NY",40.776642,-73.970187
+edge-ISNE,edge,ISNE,"Suffolk County, MA",42.338551,-71.018253
+edge-FPL,edge,FPL,"Miami-Dade County, FL",25.616009,-80.50375
+edge-BPAT,edge,BPAT,"Snohomish County, WA",48.054913,-121.765038
+cloud-westus,cloud,CISO,westus,37.783,-122.417
+cloud-southcentralus,cloud,ERCO,southcentralus,29.4167,-98.5
+cloud-eastus,cloud,PJM,eastus,37.3719,-79.8164

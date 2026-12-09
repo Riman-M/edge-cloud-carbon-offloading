@@ -76,31 +76,35 @@ def build_tasks(arrivals, functions, counts, first_day, load, data_level, allowa
     c = counts[load]
     keep = c > 0
     reps = c[keep]
-    day = np.repeat(arrivals["day"].to_numpy()[keep], reps)
-    minute = np.repeat(arrivals["minute"].to_numpy()[keep], reps)
-    fid = np.repeat(arrivals["function_id"].to_numpy()[keep], reps)
-    slot = (day.astype(np.int64) - first_day) * SLOTS_PER_DAY + minute.astype(np.int64)
-    if np.any(slot < 0):
-        raise ValueError("arrivals precede the first day of the window")
+    rows = arrivals.loc[keep, ["day", "minute", "function_id"]].reset_index(drop=True)
 
-    dur = functions.set_index(["day", "function_id"])["avg_duration_ms"]
-    work_s = dur.reindex(pd.MultiIndex.from_arrays([day, fid])).to_numpy() / 1000.0
-    if np.any(np.isnan(work_s)):
+    # look values up once per arrivals row, then repeat per task (saves memory)
+    dur = functions[["day", "function_id", "avg_duration_ms"]]
+    rows = rows.merge(dur, on=["day", "function_id"], how="left", validate="many_to_one")
+    if rows["avg_duration_ms"].isna().any():
         raise ValueError("an invocation has no duration for its day")
-
-    home = pd.Series(fid).map(home_of).to_numpy()
-    if np.any(pd.isna(home)):
+    row_home = rows["function_id"].map(home_of)
+    if row_home.isna().any():
         raise ValueError("a function has no home site")
     if data_level == "mixed":
-        nbytes = pd.Series(fid).map(volume_of).to_numpy(dtype=float)
+        row_bytes = rows["function_id"].map(volume_of).to_numpy(dtype=float)
     elif data_level in DATA_LEVELS:
-        nbytes = np.full(len(fid), DATA_LEVELS[data_level])
+        row_bytes = np.full(len(rows), DATA_LEVELS[data_level])
     else:
         raise ValueError(f"unknown data level: {data_level}")
 
+    row_slot = ((rows["day"].to_numpy(np.int64) - first_day) * SLOTS_PER_DAY
+                + rows["minute"].to_numpy(np.int64))
+    if np.any(row_slot < 0):
+        raise ValueError("arrivals precede the first day of the window")
+    slot = np.repeat(row_slot, reps)
+    work_s = np.repeat(rows["avg_duration_ms"].to_numpy(float) / 1000.0, reps)
+    home = np.repeat(row_home.to_numpy(np.int64), reps)
+    nbytes = np.repeat(row_bytes, reps)
+
     rng = np.random.default_rng([seed, 4])
     order = np.lexsort((rng.random(len(slot)), slot))
-    return Tasks(slot[order], home.astype(np.int64)[order], work_s[order],
+    return Tasks(slot[order], home[order], work_s[order],
                  nbytes[order], work_s[order] * 1000.0 + allowance_ms)
 
 

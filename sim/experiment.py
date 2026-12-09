@@ -1,0 +1,104 @@
+"""Shared set-up for the sweep and the calibration scripts."""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .engine import SLOT_S
+from .scenario import (WINDOWS, build_tasks, home_sites, load_carbon, local_peak, make_sites,
+                       mixed_volumes, thin)
+
+
+@dataclass
+class Context:
+    window: str
+    first_day: int
+    functions: pd.DataFrame
+    arrivals: pd.DataFrame
+    names: list
+    regions: list
+    n_edge: int
+    rtt: np.ndarray
+    horizon: int
+    hours: int
+    draws: dict        # seed -> (counts, home_of, volume_of)
+    site_sets: dict    # seed -> list of Site with that replicate's fleet
+    ci: np.ndarray | None
+
+
+def rtt_matrix(path, site_names, robustness):
+    df = pd.read_csv(path)
+    col = "rtt_ms_robustness" if robustness else "rtt_ms"
+    m = df.pivot(index="from_site", columns="to_site", values=col)
+    missing = set(site_names) - set(m.index)
+    if missing:
+        raise SystemExit(f"ERROR: no latency for sites {sorted(missing)}")
+    return m.loc[site_names, site_names].to_numpy(dtype=float)
+
+
+def prepare(window, fraction, seeds, held_out=False, latency_robustness=False,
+            read_carbon=True, ci_column=None, functions_dir=Path("data/functions"),
+            carbon_dir=Path("data/carboncast")) -> Context:
+    if window not in WINDOWS:
+        raise SystemExit(f"ERROR: unknown window {window}")
+    if window.startswith("held-out") and not held_out:
+        raise SystemExit("ERROR: held-out windows need --held-out (final full run only)")
+    first_day, start = WINDOWS[window]
+    tag = f"days-{first_day:02d}-{first_day + 6:02d}"
+    functions = pd.read_parquet(functions_dir / f"functions-{tag}.parquet")
+    arrivals = pd.read_parquet(functions_dir / f"arrivals-{tag}.parquet")
+
+    sites_csv = pd.read_csv("inputs/sites.csv", dtype={"coordinate_key": str})
+    names = list(sites_csv["site"])
+    regions = list(dict.fromkeys(sites_csv["grid_region"]))
+    n_edge = int((sites_csv["role"] == "edge").sum())
+    if list(sites_csv["role"][:n_edge]) != ["edge"] * n_edge:
+        raise SystemExit("ERROR: edge sites must come first in inputs/sites.csv")
+    rtt = rtt_matrix("results/site-rtt.csv", names, latency_robustness)
+
+    longest_s = functions["avg_duration_ms"].max() / 1000.0
+    horizon = 7 * 1440 + int(np.ceil(longest_s / SLOT_S)) + 1
+    hours = int(np.ceil(horizon / 60)) + 1
+
+    meta = pd.read_csv("inputs/host-types.csv")
+    curves = pd.read_csv("inputs/specpower-curves.csv")
+    pue_csv = pd.read_csv("inputs/pue.csv")
+    edge_cores = int(meta.loc[meta["host_type"] == "edge", "cores"].iloc[0])
+    draws, site_sets, fleet_rows = {}, {}, []
+    for seed in range(seeds):
+        counts = thin(arrivals, fraction, seed)
+        home_of = home_sites(functions, n_edge, seed)
+        volume_of = mixed_volumes(functions, seed)
+        draws[seed] = (counts, home_of, volume_of)
+        t = build_tasks(arrivals, functions, counts, first_day, 1.0, "1kB", 0.0,
+                        home_of, volume_of, seed)
+        peak = local_peak(t, n_edge, horizon)
+        hosts = np.maximum(np.ceil(peak / (edge_cores * SLOT_S) - 1e-9), 1).astype(int)
+        fleet = {n: int(h) for n, h in zip(names[:n_edge], hosts)}
+        site_sets[seed] = make_sites(sites_csv, pue_csv, meta, curves, regions, fleet)
+        for n, h, pk in zip(names[:n_edge], hosts, peak):
+            fleet_rows.append({"seed": seed, "site": n, "hosts": int(h), "peak_core_seconds": pk})
+        print(f"seed {seed}: {len(t)} tasks at full load; edge hosts {fleet}", flush=True)
+    Path("results").mkdir(exist_ok=True)
+    pd.DataFrame(fleet_rows).to_csv(Path("results") / f"fleet-{window}.csv", index=False)
+
+    ci = None
+    if read_carbon:
+        paths = {r: carbon_dir / f"{r}_lifecycle_emissions.csv" for r in regions}
+        ci = load_carbon(paths, start, hours, ci_column)
+    return Context(window, first_day, functions, arrivals, names, regions, n_edge, rtt,
+                   horizon, hours, draws, site_sets, ci)
+
+
+def tasks_for(ctx: Context, seed, load, data):
+    counts, home_of, volume_of = ctx.draws[seed]
+    return build_tasks(ctx.arrivals, ctx.functions, counts, ctx.first_day, load, data, 0.0,
+                       home_of, volume_of, seed)
+
+
+def edge_utilisation(world, sites) -> float:
+    edge = [i for i, s in enumerate(sites) if s.role == "edge"]
+    cap = sum(sites[i].capacity for i in edge) * 7 * 1440
+    return float(sum(world.used[i, :7 * 1440].sum() for i in edge) / cap)

@@ -1,0 +1,10 @@
+region,latitude,longitude,physical_location
+eastus,37.3719,-79.8164,Virginia
+eastus2,36.6681,-78.3889,Virginia
+northcentralus,41.8819,-87.6278,Illinois
+centralus,41.5908,-93.6208,Iowa
+southcentralus,29.4167,-98.5,Texas
+westus,37.783,-122.417,California
+westus2,47.233,-119.852,Washington
+westus3,33.448376,-112.074036,Phoenix
+westcentralus,40.890,-110.234,Wyoming

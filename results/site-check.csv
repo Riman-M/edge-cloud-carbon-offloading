@@ -1,0 +1,12 @@
+site,role,state,county,local_utility,expected_ba,local_utility_ba,passed,all_utilities_in_county
+CISO edge,edge,CA,San Diego,San Diego Gas & Electric Co,CISO,CISO,True,Imperial Irrigation District [IID]; Pacific Gas & Electric Co. [CISO]; San Diego Gas & Electric Co [CISO]; Southern California Edison Co [CISO]
+ERCO edge,edge,TX,Harris,CenterPoint Energy,ERCO,ERCO,True,"CenterPoint Energy [ERCO]; San Bernard Electric Coop, Inc [ERCO]; Entergy Texas Inc. [MISO]"
+PJM edge,edge,IL,Cook,Commonwealth Edison Co,PJM,PJM,True,Commonwealth Edison Co [PJM]; Village of Winnetka - (IL) [none reported]
+NYISO edge,edge,NY,New York,Consolidated Edison Co-NY Inc,NYIS,NYIS,True,Consolidated Edison Co-NY Inc [NYIS]
+ISNE edge,edge,MA,Suffolk,NSTAR Electric Company,ISNE,ISNE,True,Massachusetts Electric Co [ISNE]; NSTAR Electric Company [ISNE]
+FPL edge,edge,FL,Miami Dade,Florida Power & Light Co,FPL,FPL,True,Florida Power & Light Co [FPL]; City of Homestead - (FL) [HST]
+BPAT edge,edge,WA,Snohomish,PUD 1 of Snohomish County,BPAT,BPAT,True,Bonneville Power Administration [BPAT]; PUD 1 of Snohomish County [BPAT]
+West US cloud,cloud,CA,Santa Clara,Pacific Gas & Electric Co.,CISO,CISO,True,Pacific Gas & Electric Co. [CISO]; City of Palo Alto - (CA) [CISO]; City of Santa Clara - (CA) [CISO]; WAPA-- Western Area Power Administration [WALC]
+South Central US cloud,cloud,TX,Bexar,City of San Antonio - (TX),ERCO,ERCO,True,"Bandera Electric Coop, Inc [ERCO]; Guadalupe Valley Elec Coop Inc [ERCO]; Karnes Electric Coop Inc [ERCO]; Pedernales Electric Coop, Inc [ERCO]; City of San Antonio - (TX) [ERCO]"
+East US cloud,cloud,VA,Mecklenburg,Virginia Electric & Power Co,PJM,PJM,True,"Mecklenburg Electric Cooperative [PJM]; Virginia Electric & Power Co [PJM]; Southside Electric Coop, Inc [PJM]"
+West US 2 (excluded),excluded,WA,Grant,PUD No 2 of Grant County,GCPD,GCPD,True,"Big Bend Electric Coop, Inc [BPAT]; Bonneville Power Administration [BPAT]; City of Coulee Dam - (WA) [none reported]; PUD No 2 of Grant County [GCPD]; Avista Corp [AVA]"

@@ -3,4 +3,5 @@ pandas
 pyarrow
 lxml
 scipy
+numba
 pytest

@@ -187,9 +187,13 @@ def account(world: World, tasks: Tasks, choice: np.ndarray) -> dict:
         })
 
     placed = choice >= 0
-    trans_g = 0.0
-    for k in np.nonzero(placed & (choice != tasks.home))[0]:
-        trans_g += tasks.nbytes[k] * world.net_j_per_byte * world.ci_at(tasks.home[k], tasks.slot[k]) / J_PER_KWH
+    moved = np.nonzero(placed & (choice != tasks.home))[0]
+    regions = np.array([s.region for s in world.sites])
+    hours = tasks.slot[moved] // 60
+    if np.any(hours >= world.ci.shape[1]):
+        raise RuntimeError("an offloaded task is beyond the carbon-intensity window")
+    ci_home = world.ci[regions[tasks.home[moved]], hours]
+    trans_g = float(np.sum(tasks.nbytes[moved] * world.net_j_per_byte * ci_home) / J_PER_KWH)
 
     roles = np.array([s.role for s in world.sites])
     n = len(tasks)

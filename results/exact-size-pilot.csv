@@ -1,0 +1,3 @@
+minutes,tasks,variables,status,build_s,solve_s,within_limit
+1,24254,235822,optimal,0.0617911000008462,67.41867539999657,True
+2,45696,449716,time-limit,0.11547699999937322,617.7310006999905,False

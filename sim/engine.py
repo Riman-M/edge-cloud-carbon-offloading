@@ -1,5 +1,10 @@
 """Time-slotted placement engine with energy and carbon accounting.
 
+Two idle conventions are reported. carbon_attributed_g counts a host as
+switched off in any slot in which it has no load. carbon_attributed_edge_always_on_g
+counts every installed edge host as drawing idle power in every slot, while
+cloud hosts stay on demand.
+
 Slots are one minute. A task runs on one core for its execution time at the
 chosen site, starting at the beginning of its arrival slot; a task longer
 than a slot occupies the following slots in turn. Placement uses a linearised
@@ -157,7 +162,7 @@ def account(world: World, tasks: Tasks, choice: np.ndarray) -> dict:
         if np.any(world.used[s] > site.capacity + 1e-6):
             raise RuntimeError(f"capacity overrun at {site.name}")
 
-    dyn_g = idle_g = pue_overhead_g = 0.0
+    dyn_g = idle_g = pue_overhead_g = always_on_idle_g = 0.0
     site_rows = []
     for s, site in enumerate(world.sites):
         host_cap = site.host.cores * SLOT_S
@@ -177,6 +182,14 @@ def account(world: World, tasks: Tasks, choice: np.ndarray) -> dict:
         i = float(np.sum(idle_j * site.pue * ci) / J_PER_KWH)
         dyn_g += d
         idle_g += i
+        if site.role == "edge" and site.hosts is not None:
+            # convention 2: the installed edge fleet draws idle power in every slot
+            if horizon > world.ci.shape[1] * 60:
+                raise RuntimeError("the horizon is beyond the carbon-intensity window")
+            always_on_idle_g += float(np.sum(site.hosts * site.host.idle_watts * SLOT_S
+                                             * site.pue * ci) / J_PER_KWH)
+        else:
+            always_on_idle_g += i
         pue_overhead_g += (d + i) * (site.pue - 1.0) / site.pue
         site_rows.append({
             "site": site.name,
@@ -209,6 +222,7 @@ def account(world: World, tasks: Tasks, choice: np.ndarray) -> dict:
         "share_cloud": float(cloud.mean()) if n else 0.0,
         "carbon_dynamic_g": dyn_g + trans_g,
         "carbon_attributed_g": dyn_g + idle_g + trans_g,
+        "carbon_attributed_edge_always_on_g": dyn_g + always_on_idle_g + trans_g,
         "carbon_transmission_g": trans_g,
         "carbon_pue_overhead_g": pue_overhead_g,
         "sites": site_rows,

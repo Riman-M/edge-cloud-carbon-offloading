@@ -123,3 +123,24 @@ def test_missing_inputs_fail_loudly():
     with pytest.raises(ValueError):
         world([Site("a", "edge", 0, LINEAR, pue=0.9, speed=1.0, hosts=1)],
               rtt=[[0]], ci=[[100.0]])
+
+
+def test_edge_always_on_idle_is_charged_in_every_slot():
+    w = world([Site("a", "edge", 0, LINEAR, pue=1.5, speed=1.0, hosts=2)],
+              rtt=[[0]], ci=[[360.0]], horizon=10)
+    t = tasks([0], [0], [30.0])
+    r = account(w, t, place(w, t, POLICIES["local-only"]))
+    # dynamic 1500 J as before; always-on idle: 2 hosts x 100 W x 60 s x 10 slots
+    expected = (1500 + 2 * 100 * 60 * 10) * 1.5 * 360 / 3.6e6
+    assert r["carbon_attributed_edge_always_on_g"] == pytest.approx(expected)
+
+
+def test_cloud_idle_stays_on_demand_under_always_on():
+    sites = [Site("edge", "edge", 0, LINEAR, pue=1.0, speed=1.0, hosts=1),
+             Site("cloud", "cloud", 0, LINEAR, pue=1.0, speed=1.0, hosts=None)]
+    w = world(sites, [[0, 5], [5, 0]], ci=[[360.0]], horizon=4)
+    t = tasks([0], [0], [30.0])
+    r = account(w, t, place(w, t, POLICIES["cloud-only"]))
+    # cloud: one active host in slot 0 only; edge: idle in all 4 slots, no load
+    expected = (1500 + 100 * 60 * 1 + 100 * 60 * 4) * 360 / 3.6e6
+    assert r["carbon_attributed_edge_always_on_g"] == pytest.approx(expected)

@@ -119,12 +119,29 @@ def test_vectorised_estimates_match_the_engine(seed):
             assert lat[k, s] == (rtt[t.home[k], s] + e * 1000.0 <= t.budget_ms[k])
 
 
-@pytest.mark.parametrize("seed", range(3))
-def test_solver_bound_and_myopic_order(seed):
+@pytest.mark.parametrize("seed", range(5))
+def test_solver_bounds_hold_for_every_policy(seed):
     sites, rtt, ci = small_world(seed)
     t = small_tasks(seed, n=12)
-    _, status, best, info = place_full(fresh(sites, rtt, ci), t)
+    _, status, _, info = place_full(fresh(sites, rtt, ci), t)
     assert status == "optimal"
-    assert info["dual_bound"] <= best + 1e-9
-    _, _, myopic, _ = place_myopic(fresh(sites, rtt, ci), t)
-    assert myopic >= info["dual_bound"] - 1e-9
+    assert info["rejection_lower_bound"] <= info["rejected"]
+    assert info["carbon_lower_bound_g"] <= info["carbon_g"] * (1 + 1e-9) + 1e-12
+    est = estimate_matrix(fresh(sites, rtt, ci), t)
+    for name, policy in POLICIES.items():
+        choice = place(fresh(sites, rtt, ci), t, policy)
+        rej = int((choice < 0).sum())
+        assert rej >= info["rejection_lower_bound"], name
+        if rej == info["rejected"]:
+            carbon = est[np.nonzero(choice >= 0)[0], choice[choice >= 0]].sum()
+            assert carbon >= info["carbon_lower_bound_g"] * (1 - 1e-6), name
+
+
+def test_some_instances_force_rejections():
+    """The brute-force comparison must also cover instances where capacity binds."""
+    forced = 0
+    for seed in range(5):
+        sites, rtt, ci = small_world(seed)
+        _, _, _, info = place_full(fresh(sites, rtt, ci), small_tasks(seed))
+        forced += info["rejected"] > 0
+    assert forced > 0

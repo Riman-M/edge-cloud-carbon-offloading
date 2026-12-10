@@ -78,13 +78,41 @@ def _chunks(world, slot, seconds):
 MIP_REL_GAP = 1e-4   # HiGHS default, stated explicitly: stop within 0.01 percent of the lower bound
 
 
-def solve(world, tasks, idx, est, lat_ok, m_penalty, time_limit_s=None):
-    """Solve the placement of tasks idx given the current ledger.
+def _milp(cost, constraints, n, time_limit_s):
+    options = {"disp": False, "mip_rel_gap": MIP_REL_GAP}
+    if time_limit_s is not None:
+        options["time_limit"] = float(time_limit_s)
+    t = time.perf_counter()
+    res = milp(cost, constraints=constraints, integrality=np.ones(n), bounds=Bounds(0, 1),
+               options=options)
+    elapsed = time.perf_counter() - t
+    if res.status == 0:
+        status = "optimal"
+    elif res.status == 1 and res.x is not None:
+        status = "time-limit"
+    else:
+        raise RuntimeError(f"MILP failed (status {res.status}): {res.message}")
+    bound = getattr(res, "mip_dual_bound", None)
+    if bound is None or not np.isfinite(bound):
+        raise RuntimeError("MILP returned no lower bound")
+    return res, status, float(bound), elapsed
 
-    Returns (choice, info). info holds the solver status ("optimal" or
-    "time-limit"), the objective of the solution, the solver's lower bound,
-    its relative gap, and the model-build and solve times in seconds. Any
-    other solver outcome stops the run.
+
+def solve(world, tasks, idx, est, lat_ok, m_penalty=None, time_limit_s=None):
+    """Lexicographic exact placement of tasks idx given the current ledger.
+
+    Stage 1 minimises the number of rejected tasks. Stage 2 fixes the number of
+    rejections at the stage-1 result and minimises the carbon estimate. This is
+    the same optimum as a single program with a rejection penalty larger than
+    any total carbon, but each stage has a well-scaled objective, so the
+    solver's tolerances apply to rejections and to carbon separately. Stage 2
+    costs are divided by the median task estimate, so they are of order one.
+    m_penalty is accepted for compatibility and not used.
+
+    Returns (choice, info). info holds the status ("optimal" only if both
+    stages are), the rejections and the solver's lower bound on them, the
+    carbon estimate and the solver's lower bound on it (grams), the stage-2
+    relative gap, and build and solve times in seconds.
     """
     t0 = time.perf_counter()
     idx = np.asarray(idx)
@@ -92,11 +120,11 @@ def solve(world, tasks, idx, est, lat_ok, m_penalty, time_limit_s=None):
     kk_local, ss = np.nonzero(lat_ok[idx])
     kk = idx[kk_local]
     nx, nr = len(kk), len(idx)
-    cost = np.concatenate([est[kk, ss], np.full(nr, m_penalty)])
+    n = nx + nr
 
     # one placement or one rejection per task
     rows = np.concatenate([kk_local, np.arange(nr)])
-    a_eq = coo_matrix((np.ones(nx + nr), (rows, np.arange(nx + nr))), shape=(nr, nx + nr))
+    a_eq = coo_matrix((np.ones(n), (rows, np.arange(n))), shape=(nr, n))
     constraints = [LinearConstraint(a_eq, 1, 1)]
 
     # capacity of bounded sites
@@ -109,33 +137,39 @@ def solve(world, tasks, idx, est, lat_ok, m_penalty, time_limit_s=None):
         keys, row = np.unique(key, return_inverse=True)
         k_site, k_slot = keys // world.horizon_slots, keys % world.horizon_slots
         ub = cap[k_site] - world.used[k_site, k_slot]
-        a_cap = coo_matrix((core_s, (row, j[owner])), shape=(len(keys), nx + nr))
+        a_cap = coo_matrix((core_s, (row, j[owner])), shape=(len(keys), n))
         constraints.append(LinearConstraint(a_cap, -np.inf, ub + 1e-9))
+    carbon = est[kk, ss]
+    positive = carbon[carbon > 0]
+    scale = 1.0 / float(np.median(positive)) if len(positive) else 1.0
     build_s = time.perf_counter() - t0
 
-    options = {"disp": False, "mip_rel_gap": MIP_REL_GAP}
-    if time_limit_s is not None:
-        options["time_limit"] = float(time_limit_s)
-    t1 = time.perf_counter()
-    res = milp(cost, constraints=constraints, integrality=np.ones(nx + nr),
-               bounds=Bounds(0, 1), options=options)
-    solve_s = time.perf_counter() - t1
-    if res.status == 0:
-        status = "optimal"
-    elif res.status == 1 and res.x is not None:
-        status = "time-limit"
-    else:
-        raise RuntimeError(f"MILP failed (status {res.status}): {res.message}")
+    # stage 1: fewest rejections
+    cost1 = np.concatenate([np.zeros(nx), np.ones(nr)])
+    res1, status1, bound1, s1 = _milp(cost1, constraints, n, time_limit_s)
+    r_star = int(round(res1.x[nx:].sum()))
+
+    # stage 2: least carbon with at most r_star rejections
+    reject_row = LinearConstraint(coo_matrix((np.ones(nr), (np.zeros(nr), np.arange(nx, n))),
+                                             shape=(1, n)), -np.inf, r_star + 0.5)
+    cost2 = np.concatenate([carbon * scale, np.zeros(nr)])
+    limit2 = None if time_limit_s is None else max(time_limit_s - s1, 0.1 * time_limit_s)
+    res2, status2, bound2, s2 = _milp(cost2, constraints + [reject_row], n, limit2)
 
     choice = np.full(nr, -1, dtype=int)
-    on = res.x[:nx] > 0.5
+    on = res2.x[:nx] > 0.5
     choice[kk_local[on]] = ss[on]
-    bound = getattr(res, "mip_dual_bound", None)
-    gap = getattr(res, "mip_gap", None)
-    info = {"status": status, "objective": float(res.fun),
-            "dual_bound": float(bound) if bound is not None else float("nan"),
+    rejected = int((choice < 0).sum())
+    if rejected > r_star:
+        raise RuntimeError(f"stage 2 rejected {rejected} tasks, more than stage 1 ({r_star})")
+    gap = getattr(res2, "mip_gap", None)
+    info = {"status": "optimal" if status1 == status2 == "optimal" else "time-limit",
+            "status_rejections": status1, "status_carbon": status2,
+            "rejected": rejected, "rejection_lower_bound": int(np.ceil(bound1 - 1e-6)),
+            "carbon_g": float(carbon[on].sum()), "carbon_lower_bound_g": bound2 / scale,
             "mip_gap": float(gap) if gap is not None else float("nan"),
-            "build_s": build_s, "solve_s": solve_s, "variables": nx + nr}
+            "build_s": build_s, "solve_s": s1 + s2, "solve_rejections_s": s1,
+            "solve_carbon_s": s2, "variables": n}
     return choice, info
 
 
@@ -160,7 +194,7 @@ def place_full(world, tasks, time_limit_s=600.0):
     est, lat = estimate_matrix(world, tasks), latency_ok(world, tasks)
     m = penalty(est)
     idx = np.arange(len(tasks))
-    choice, info = solve(world, tasks, idx, est, lat, m, time_limit_s)
+    choice, info = solve(world, tasks, idx, est, lat, time_limit_s=time_limit_s)
     _commit(world, tasks, idx, choice)
     obj = linear_objective(est, choice, m)
     return choice, info["status"], obj, info
@@ -178,7 +212,7 @@ def place_myopic(world, tasks, time_limit_s=60.0):
     statuses, build_s, solve_s = set(), 0.0, 0.0
     for t in np.unique(tasks.slot):
         idx = np.nonzero(tasks.slot == t)[0]
-        c, info = solve(world, tasks, idx, est, lat, m, time_limit_s)
+        c, info = solve(world, tasks, idx, est, lat, time_limit_s=time_limit_s)
         _commit(world, tasks, idx, c)
         choice[idx] = c
         statuses.add(info["status"])

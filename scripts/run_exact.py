@@ -2,16 +2,30 @@
 
 Each instance is a short window of consecutive 1-minute slots cut from one
 replicate of the calibration week. On every instance the script runs the five
-online policies (compiled kernel), the myopic exact policy (one integer
-program per slot) and the full exact optimum (one integer program for the
-whole window), and scores all of them on the same linear objective: the
-linearised carbon estimate plus a rejection penalty larger than any total
-estimate (sim/exact.py).
+online policies (compiled kernel) and the exact optimum (sim/exact.py), which
+is lexicographic: first the fewest rejected tasks, then the least linearised
+carbon estimate among placements with that many rejections. Policies are
+compared the same way: rejections first, and carbon only between placements
+with the same number of rejections.
 
-Bound check: no policy may score below the solver's lower bound for the full
-program. A violation stops the run. The solver stops within a relative gap of
-1e-4 of its lower bound (MIP_REL_GAP in sim/exact.py), so gap_to_exact_pct can
-be very slightly negative; gap_to_bound_pct, against the lower bound, cannot.
+Bound check: no policy may reject fewer tasks than the solver's lower bound on
+rejections, and no policy with the exact solution's rejections may have less
+carbon than the solver's lower bound on carbon (relative tolerance 1e-6). A
+violation stops the run. The solver stops within a relative gap of 1e-4 of
+its lower bound (MIP_REL_GAP in sim/exact.py), so gap_to_exact_pct can be very
+slightly negative; gap_to_bound_pct, against the lower bound, cannot.
+
+Revision of 10 December 2026, after a first partial run and before any
+held-out data: that run used one objective with a rejection penalty. Wherever
+tasks were rejected, the penalty made the solver's tolerance far larger than
+the carbon itself, so the carbon of the "exact" solution was not optimised,
+and the per-task carbon costs (about 1e-4 g) were near the solver's absolute
+tolerances. The two-stage, rescaled form fixes both. The myopic exact policy
+is no longer run here: with the 1-minute window chosen by the pilot it solves
+the same program as the full one, only with a shorter time limit.
+Drift-plus-penalty equals carbon-greedy within one window by construction,
+because its virtual queues update only at slot boundaries; it is kept as a
+check.
 
 Instances (fixed before this script is first run):
 - Window length: set once by --pilot, then read from
@@ -19,8 +33,8 @@ Instances (fixed before this script is first run):
   exact program on the hardest cell (replicate 0, peak window, the largest
   load multiplier, 80 ms allowance, mixed data) for windows of 1, 2, 5, 10,
   15, 30 and 60 minutes, in that order, and selects the longest window whose
-  model build and solve finish as optimal within the time limit (600 s). It
-  stops at the first window that does not.
+  model build and both solver stages finish as optimal within the time limit
+  (600 s). It stops at the first window that does not.
 - Window start: per replicate, one peak window and one random window. The
   peak window is centred on the minute of the week with the largest expected
   execution demand in the unthinned trace (invocations times mean duration),
@@ -57,8 +71,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sim import network                                                   # noqa: E402
 from sim.engine import Tasks, World, account                              # noqa: E402
-from sim.exact import (estimate_matrix, linear_objective, penalty,        # noqa: E402
-                       place_full, place_myopic)
+from sim.exact import estimate_matrix, place_full                         # noqa: E402
 from sim.experiment import (WEEK_SLOTS, arrival_slots, peak_slot, prepare,  # noqa: E402
                             window_tasks)
 from sim.fast import place_fast                                           # noqa: E402
@@ -71,7 +84,7 @@ ALLOWANCES_MS = (20.0, 40.0, 80.0)
 DATA = "mixed"
 DPP_TARGET = 0.7
 ONLINE = ("local-only", "cloud-only", "latency-greedy", "carbon-greedy", "drift-plus-penalty")
-BOUND_TOL = 1e-7
+BOUND_TOL = 1e-6
 
 
 def window_starts(seed, minutes, peak):
@@ -91,48 +104,44 @@ def world(ctx, seed, jpb):
 
 def run_instance(ctx, t, seed, jpb, dpp_vs, time_limit_s):
     """All policies on one instance. Returns rows, with the bound check applied."""
-    w0 = world(ctx, seed, jpb)
-    est = estimate_matrix(w0, t)
-    m = penalty(est)
+    est = estimate_matrix(world(ctx, seed, jpb), t)
 
     w = world(ctx, seed, jpb)
-    choice, status, obj, info = place_full(w, t, time_limit_s)
-    runs = [("exact-full", None, w, choice, info["build_s"] + info["solve_s"], status, info)]
-
-    w = world(ctx, seed, jpb)
-    choice, status, _, minfo = place_myopic(w, t)
-    runs.append(("exact-myopic", None, w, choice, minfo["build_s"] + minfo["solve_s"], status, minfo))
-
+    choice, status, _, info = place_full(w, t, time_limit_s)
+    runs = [("exact", None, w, choice, info["build_s"] + info["solve_s"], status)]
     for name in ONLINE:
         for v in (dpp_vs if name == "drift-plus-penalty" else [None]):
             w = world(ctx, seed, jpb)
             t0 = time.perf_counter()
-            choice = place_fast(w, t, name, v=v or 1.0, target=DPP_TARGET)
-            runs.append((name, v, w, choice, time.perf_counter() - t0, None, None))
+            c = place_fast(w, t, name, v=v or 1.0, target=DPP_TARGET)
+            runs.append((name, v, w, c, time.perf_counter() - t0, None))
 
-    bound = info["dual_bound"]
-    if not np.isfinite(bound):
-        raise SystemExit("ERROR: the solver returned no lower bound")
-    exact_rej = int((runs[0][3] < 0).sum())
-    exact_est = obj - m * exact_rej
-    bound_est = bound - m * exact_rej
+    r_star, r_lb = info["rejected"], info["rejection_lower_bound"]
+    c_star, c_lb = info["carbon_g"], info["carbon_lower_bound_g"]
     rows = []
-    for name, v, w, choice, runtime, status, inf in runs:
-        score = linear_objective(est, choice, m)
-        if score < bound - BOUND_TOL * max(1.0, abs(bound)):
-            raise SystemExit(f"ERROR: bound check failed: {name} scores {score!r} below the "
-                             f"lower bound {bound!r} (seed {seed})")
-        rej = int((choice < 0).sum())
-        est_g = score - m * rej
-        r = account(w, t, choice)
+    for name, v, w, c, runtime, st in runs:
+        placed = c >= 0
+        rej = int((~placed).sum())
+        carbon = float(est[np.nonzero(placed)[0], c[placed]].sum())
+        if rej < r_lb:
+            raise SystemExit(f"ERROR: bound check failed: {name} rejects {rej} tasks, below the "
+                             f"lower bound {r_lb} (seed {seed})")
+        if rej == r_star and carbon < c_lb - BOUND_TOL * abs(c_lb):
+            raise SystemExit(f"ERROR: bound check failed: {name} carbon {carbon!r} g is below the "
+                             f"lower bound {c_lb!r} g (seed {seed})")
+        same = rej == r_star
+        r = account(w, t, c)
         rows.append({
-            "policy": name, "dpp_v": v, "status": status, "runtime_s": runtime,
-            "rejected": rej, "extra_rejections": rej - exact_rej,
-            "objective": score, "estimate_g": est_g,
-            "gap_to_exact_pct": 100.0 * (est_g - exact_est) / exact_est if rej == exact_rej else np.nan,
-            "gap_to_bound_pct": 100.0 * (est_g - bound_est) / bound_est if rej == exact_rej else np.nan,
-            "solver_lower_bound": bound, "solver_mip_gap": info["mip_gap"],
-            "variables": info["variables"] if name == "exact-full" else np.nan,
+            "policy": name, "dpp_v": v, "status": st, "runtime_s": runtime,
+            "status_rejections": info["status_rejections"] if name == "exact" else None,
+            "status_carbon": info["status_carbon"] if name == "exact" else None,
+            "rejected": rej, "extra_rejections": rej - r_star,
+            "estimate_g": carbon,
+            "gap_to_exact_pct": 100.0 * (carbon - c_star) / c_star if same else np.nan,
+            "gap_to_bound_pct": 100.0 * (carbon - c_lb) / c_lb if same else np.nan,
+            "rejection_lower_bound": r_lb, "carbon_lower_bound_g": c_lb,
+            "solver_mip_gap": info["mip_gap"],
+            "variables": info["variables"] if name == "exact" else np.nan,
             **{k: val for k, val in r.items()
                if k not in ("sites", "carbon_attributed_edge_always_on_g")},
         })
@@ -150,7 +159,8 @@ def pilot(ctx, slots, peak, jpb, dpp_vs, time_limit_s):
         ok = status == "optimal" and total <= time_limit_s
         rows.append({"minutes": minutes, "tasks": len(t), "variables": info["variables"],
                      "status": status, "build_s": info["build_s"], "solve_s": info["solve_s"],
-                     "within_limit": ok})
+                     "solve_rejections_s": info["solve_rejections_s"],
+                     "solve_carbon_s": info["solve_carbon_s"], "within_limit": ok})
         print(f"{minutes} min: {len(t)} tasks, {info['variables']} variables, {status}, "
               f"build {info['build_s']:.1f} s, solve {info['solve_s']:.1f} s", flush=True)
         if not ok:
@@ -213,13 +223,10 @@ def main() -> None:
                                      "allowance_ms": allowance, "data": DATA,
                                      "network_model": "power", "edge_pue": "survey", **r})
                     pd.DataFrame(rows).to_csv(out, index=False)
-                    full = res[0]
-                    cg = next(r for r in res if r["policy"] == "carbon-greedy")
-                    print(f"seed {seed} {kind} x{mult} {allowance:.0f} ms: {full['tasks']} tasks, "
-                          f"exact {full['status']} in {full['runtime_s']:.1f} s, "
-                          f"exact rejects {full['rejected']}, carbon-greedy extra rejections "
-                          f"{cg['extra_rejections']}, instance {time.perf_counter() - t0:.1f} s",
-                          flush=True)
+                    ex = res[0]
+                    print(f"seed {seed} {kind} x{mult} {allowance:.0f} ms: {ex['tasks']} tasks, "
+                          f"exact {ex['status']} in {ex['runtime_s']:.1f} s, "
+                          f"instance {time.perf_counter() - t0:.1f} s", flush=True)
     print(f"\nWrote {out} ({len(rows)} rows); bound check passed on every instance.")
 
 

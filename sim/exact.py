@@ -9,27 +9,46 @@ Objective: the linearised carbon estimate of the placed tasks plus a penalty
 M for each rejection. M exceeds the largest possible total estimate, so the
 solver first places as many tasks as it can and then minimises carbon. The
 same objective scores any online policy (linear_objective), which gives the
-bound check: no online policy may score below the exact optimum.
+bound check: no online policy may score below the solver's lower bound.
 """
+
+import time
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
 
+from .engine import J_PER_KWH, SLOT_S
+
+
+def _site_arrays(world):
+    sites = world.sites
+    return (np.array([s.speed for s in sites]),
+            np.array([s.host.marginal_watts_per_core() * s.pue for s in sites]),
+            np.array([s.region for s in sites]),
+            np.array([s.capacity for s in sites]))
+
 
 def estimate_matrix(world, tasks) -> np.ndarray:
-    return np.vstack([world.carbon_estimate(tasks, k) for k in range(len(tasks))])
+    """Linearised grams of CO2 for every task at every site (as World.carbon_estimate)."""
+    speed, w_eff, region, _ = _site_arrays(world)
+    hour = np.asarray(tasks.slot) // 60
+    if len(hour) and hour.max() >= world.ci.shape[1]:
+        raise ValueError("a task is beyond the carbon-intensity window")
+    exec_s = tasks.work_s[:, None] / speed[None, :]
+    ci_site = world.ci[region[None, :], hour[:, None]]
+    est = exec_s * w_eff[None, :] * ci_site / J_PER_KWH
+    ci_home = world.ci[region[tasks.home], hour]
+    net = tasks.nbytes * world.net_j_per_byte * ci_home / J_PER_KWH
+    moved = np.arange(len(world.sites))[None, :] != tasks.home[:, None]
+    return est + moved * net[:, None]
 
 
 def latency_ok(world, tasks) -> np.ndarray:
-    n, m = len(tasks), len(world.sites)
-    ok = np.zeros((n, m), dtype=bool)
-    for k in range(n):
-        h = tasks.home[k]
-        for s in range(m):
-            e = world.exec_s(tasks.work_s[k], s)
-            ok[k, s] = world.rtt_ms[h, s] + e * 1000.0 <= tasks.budget_ms[k]
-    return ok
+    """True where a task's round trip plus execution time meets its budget."""
+    speed = np.array([s.speed for s in world.sites])
+    exec_ms = tasks.work_s[:, None] / speed[None, :] * 1000.0
+    return world.rtt_ms[tasks.home] + exec_ms <= tasks.budget_ms[:, None]
 
 
 def penalty(est: np.ndarray) -> float:
@@ -41,91 +60,133 @@ def linear_objective(est: np.ndarray, choice: np.ndarray, m_penalty: float) -> f
     return float(est[np.nonzero(placed)[0], choice[placed]].sum() + m_penalty * (~placed).sum())
 
 
+def _chunks(world, slot, seconds):
+    """Per task: (slot index, core-seconds) of every slot it occupies, as flat arrays.
+
+    Also returns, for each entry, the position of its task in the input arrays.
+    """
+    span = np.ceil(seconds / SLOT_S).astype(np.int64)
+    if len(span) and np.any(slot + span > world.horizon_slots):
+        raise ValueError("a task runs past the horizon")
+    owner = np.repeat(np.arange(len(span)), span)
+    offset = np.arange(len(owner)) - np.repeat(np.cumsum(span) - span, span)
+    last = offset == span[owner] - 1
+    core_s = np.where(last, seconds[owner] - SLOT_S * (span[owner] - 1), SLOT_S)
+    return owner, slot[owner] + offset, core_s
+
+
+MIP_REL_GAP = 1e-4   # HiGHS default, stated explicitly: stop within 0.01 percent of the lower bound
+
+
 def solve(world, tasks, idx, est, lat_ok, m_penalty, time_limit_s=None):
-    """Solve the placement of tasks idx given the current ledger. Returns (choice, status)."""
+    """Solve the placement of tasks idx given the current ledger.
+
+    Returns (choice, info). info holds the solver status ("optimal" or
+    "time-limit"), the objective of the solution, the solver's lower bound,
+    its relative gap, and the model-build and solve times in seconds. Any
+    other solver outcome stops the run.
+    """
+    t0 = time.perf_counter()
     idx = np.asarray(idx)
-    pairs = [(k, s) for k in idx for s in np.nonzero(lat_ok[k])[0]]
-    nx, nr = len(pairs), len(idx)
-    cost = np.concatenate([[est[k, s] for k, s in pairs], np.full(nr, m_penalty)])
+    speed, _, _, cap = _site_arrays(world)
+    kk_local, ss = np.nonzero(lat_ok[idx])
+    kk = idx[kk_local]
+    nx, nr = len(kk), len(idx)
+    cost = np.concatenate([est[kk, ss], np.full(nr, m_penalty)])
 
     # one placement or one rejection per task
-    pos = {k: i for i, k in enumerate(idx)}
-    rows = [pos[k] for k, _ in pairs] + list(range(nr))
-    cols = list(range(nx)) + list(range(nx, nx + nr))
-    a_eq = coo_matrix((np.ones(len(rows)), (rows, cols)), shape=(nr, nx + nr))
+    rows = np.concatenate([kk_local, np.arange(nr)])
+    a_eq = coo_matrix((np.ones(nx + nr), (rows, np.arange(nx + nr))), shape=(nr, nx + nr))
     constraints = [LinearConstraint(a_eq, 1, 1)]
 
     # capacity of bounded sites
-    cap_rows, cap_cols, cap_vals, cap_ub = [], [], [], []
-    row_of = {}
-    for j, (k, s) in enumerate(pairs):
-        cap = world.sites[s].capacity
-        if np.isinf(cap):
-            continue
-        chunks = world.parts(tasks.slot[k], world.exec_s(tasks.work_s[k], s))
-        for i, c in enumerate(chunks):
-            t = tasks.slot[k] + i
-            if (s, t) not in row_of:
-                row_of[(s, t)] = len(cap_ub)
-                cap_ub.append(cap - world.used[s, t])
-            cap_rows.append(row_of[(s, t)])
-            cap_cols.append(j)
-            cap_vals.append(c)
-    if cap_ub:
-        a_cap = coo_matrix((cap_vals, (cap_rows, cap_cols)), shape=(len(cap_ub), nx + nr))
-        constraints.append(LinearConstraint(a_cap, -np.inf, np.array(cap_ub) + 1e-9))
+    bounded = np.isfinite(cap[ss])
+    j = np.nonzero(bounded)[0]
+    if len(j):
+        owner, t, core_s = _chunks(world, tasks.slot[kk[j]], tasks.work_s[kk[j]] / speed[ss[j]])
+        site = ss[j][owner]
+        key = site * world.horizon_slots + t
+        keys, row = np.unique(key, return_inverse=True)
+        k_site, k_slot = keys // world.horizon_slots, keys % world.horizon_slots
+        ub = cap[k_site] - world.used[k_site, k_slot]
+        a_cap = coo_matrix((core_s, (row, j[owner])), shape=(len(keys), nx + nr))
+        constraints.append(LinearConstraint(a_cap, -np.inf, ub + 1e-9))
+    build_s = time.perf_counter() - t0
 
-    options = {"disp": False}
+    options = {"disp": False, "mip_rel_gap": MIP_REL_GAP}
     if time_limit_s is not None:
         options["time_limit"] = float(time_limit_s)
+    t1 = time.perf_counter()
     res = milp(cost, constraints=constraints, integrality=np.ones(nx + nr),
                bounds=Bounds(0, 1), options=options)
-    if res.x is None:
-        raise RuntimeError(f"MILP found no solution: {res.message}")
+    solve_s = time.perf_counter() - t1
+    if res.status == 0:
+        status = "optimal"
+    elif res.status == 1 and res.x is not None:
+        status = "time-limit"
+    else:
+        raise RuntimeError(f"MILP failed (status {res.status}): {res.message}")
 
-    choice = np.full(len(idx), -1, dtype=int)
-    xv = res.x[:nx]
-    for j, (k, s) in enumerate(pairs):
-        if xv[j] > 0.5:
-            choice[pos[k]] = s
-    status = "optimal" if res.status == 0 else "time-limit"
-    return choice, status
+    choice = np.full(nr, -1, dtype=int)
+    on = res.x[:nx] > 0.5
+    choice[kk_local[on]] = ss[on]
+    bound = getattr(res, "mip_dual_bound", None)
+    gap = getattr(res, "mip_gap", None)
+    info = {"status": status, "objective": float(res.fun),
+            "dual_bound": float(bound) if bound is not None else float("nan"),
+            "mip_gap": float(gap) if gap is not None else float("nan"),
+            "build_s": build_s, "solve_s": solve_s, "variables": nx + nr}
+    return choice, info
 
 
 def _commit(world, tasks, idx, choice):
-    for k, s in zip(idx, choice):
-        if s >= 0:
-            if not world.fits(s, tasks.slot[k], world.exec_s(tasks.work_s[k], s)):
-                raise RuntimeError(f"MILP solution overruns capacity at site {s}")
-            world.add(s, tasks.slot[k], world.exec_s(tasks.work_s[k], s))
+    """Add the placed tasks to the ledger and stop on any capacity overrun."""
+    idx = np.asarray(idx)
+    placed = choice >= 0
+    k, s = idx[placed], choice[placed]
+    if not len(k):
+        return
+    speed, _, _, cap = _site_arrays(world)
+    owner, t, core_s = _chunks(world, tasks.slot[k], tasks.work_s[k] / speed[s])
+    np.add.at(world.used, (s[owner], t), core_s)
+    for site in np.unique(s):
+        if np.isfinite(cap[site]) and np.any(world.used[site] > cap[site] + 1e-6):
+            raise RuntimeError(f"MILP solution overruns capacity at site {site}")
 
 
 def place_full(world, tasks, time_limit_s=600.0):
-    """Exact optimum over the whole instance."""
+    """Exact optimum over the whole instance. Returns (choice, status, objective, info)."""
     tasks.check(len(world.sites))
     est, lat = estimate_matrix(world, tasks), latency_ok(world, tasks)
     m = penalty(est)
     idx = np.arange(len(tasks))
-    choice, status = solve(world, tasks, idx, est, lat, m, time_limit_s)
+    choice, info = solve(world, tasks, idx, est, lat, m, time_limit_s)
     _commit(world, tasks, idx, choice)
-    return choice, status, linear_objective(est, choice, m)
+    obj = linear_objective(est, choice, m)
+    return choice, info["status"], obj, info
 
 
 def place_myopic(world, tasks, time_limit_s=60.0):
-    """Exact assignment of each slot's tasks in turn, with no view of later slots."""
+    """Exact assignment of each slot's tasks in turn, with no view of later slots.
+
+    Returns (choice, status, objective, info); info sums build and solve times.
+    """
     tasks.check(len(world.sites))
     est, lat = estimate_matrix(world, tasks), latency_ok(world, tasks)
     m = penalty(est)
     choice = np.full(len(tasks), -1, dtype=int)
-    statuses = set()
+    statuses, build_s, solve_s = set(), 0.0, 0.0
     for t in np.unique(tasks.slot):
         idx = np.nonzero(tasks.slot == t)[0]
-        c, status = solve(world, tasks, idx, est, lat, m, time_limit_s)
+        c, info = solve(world, tasks, idx, est, lat, m, time_limit_s)
         _commit(world, tasks, idx, c)
         choice[idx] = c
-        statuses.add(status)
-    status = "optimal" if statuses == {"optimal"} else "time-limit"
-    return choice, status, linear_objective(est, choice, m)
+        statuses.add(info["status"])
+        build_s += info["build_s"]
+        solve_s += info["solve_s"]
+    status = "optimal" if statuses <= {"optimal"} else "time-limit"
+    obj = linear_objective(est, choice, m)
+    return choice, status, obj, {"status": status, "build_s": build_s, "solve_s": solve_s}
 
 
 class DriftPlusPenalty:

@@ -7,8 +7,10 @@ import numpy as np
 import pandas as pd
 
 from .engine import SLOT_S
-from .scenario import (WINDOWS, build_tasks, home_sites, load_carbon, local_peak, make_sites,
-                       mixed_volumes, thin)
+from .scenario import (SLOTS_PER_DAY, WINDOWS, build_tasks, home_sites, load_carbon, local_peak,
+                       make_sites, mixed_volumes, thin)
+
+WEEK_SLOTS = 7 * SLOTS_PER_DAY
 
 
 @dataclass
@@ -110,3 +112,35 @@ def edge_utilisation(world, sites) -> float:
     edge = [i for i, s in enumerate(sites) if s.role == "edge"]
     cap = sum(sites[i].capacity for i in edge) * 7 * 1440
     return float(sum(world.used[i, :7 * 1440].sum() for i in edge) / cap)
+
+
+def arrival_slots(ctx: Context) -> np.ndarray:
+    a = ctx.arrivals
+    return ((a["day"].to_numpy(np.int64) - ctx.first_day) * SLOTS_PER_DAY
+            + a["minute"].to_numpy(np.int64))
+
+
+def peak_slot(ctx: Context, slots) -> int:
+    """Minute of the week with the largest expected execution demand (unthinned trace)."""
+    dur = ctx.functions[["day", "function_id", "avg_duration_ms"]]
+    rows = ctx.arrivals[["day", "function_id", "count"]].merge(
+        dur, on=["day", "function_id"], how="left", validate="many_to_one")
+    if rows["avg_duration_ms"].isna().any():
+        raise SystemExit("ERROR: an invocation has no duration for its day")
+    demand = np.bincount(slots, weights=rows["count"].to_numpy(float)
+                         * rows["avg_duration_ms"].to_numpy(float) / 1000.0,
+                         minlength=WEEK_SLOTS)
+    return int(np.argmax(demand[:WEEK_SLOTS]))
+
+
+def window_tasks(ctx: Context, slots, seed, start, minutes, mult, allowance_ms, data):
+    """Tasks of one replicate in a window of slots, thinned at mult times the fraction."""
+    sel = (slots >= start) & (slots < start + minutes)
+    sub = ctx.arrivals[sel].reset_index(drop=True)
+    counts = thin(sub, ctx.fraction * mult, seed)
+    t = build_tasks(sub, ctx.functions, counts, ctx.first_day, 1.0, data, allowance_ms,
+                    home_sites(ctx.functions, ctx.n_edge, seed),
+                    mixed_volumes(ctx.functions, seed), seed)
+    if len(t) == 0:
+        raise SystemExit(f"ERROR: empty window (seed {seed}, start {start}, x{mult})")
+    return t

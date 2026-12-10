@@ -61,7 +61,7 @@ def brute_force(sites, rtt, ci, tasks):
 def test_full_milp_matches_brute_force(seed):
     sites, rtt, ci = small_world(seed)
     t = small_tasks(seed)
-    _, status, obj = place_full(fresh(sites, rtt, ci), t)
+    _, status, obj, _ = place_full(fresh(sites, rtt, ci), t)
     assert status == "optimal"
     assert obj == pytest.approx(brute_force(sites, rtt, ci, t), rel=1e-9)
 
@@ -70,7 +70,7 @@ def test_full_milp_matches_brute_force(seed):
 def test_no_policy_beats_the_exact_optimum(seed):
     sites, rtt, ci = small_world(seed)
     t = small_tasks(seed, n=12)
-    _, _, best = place_full(fresh(sites, rtt, ci), t)
+    _, _, best, _ = place_full(fresh(sites, rtt, ci), t)
     w0 = fresh(sites, rtt, ci)
     est, m = estimate_matrix(w0, t), penalty(estimate_matrix(w0, t))
     for name, policy in POLICIES.items():
@@ -78,7 +78,7 @@ def test_no_policy_beats_the_exact_optimum(seed):
         assert linear_objective(est, choice, m) >= best - 1e-9, name
     choice = place(fresh(sites, rtt, ci), t, DriftPlusPenalty(v=1e3, target_utilisation=0.7))
     assert linear_objective(est, choice, m) >= best - 1e-9
-    _, _, myopic = place_myopic(fresh(sites, rtt, ci), t)
+    _, _, myopic, _ = place_myopic(fresh(sites, rtt, ci), t)
     assert myopic >= best - 1e-9
 
 
@@ -104,3 +104,27 @@ def test_drift_plus_penalty_rejects_bad_parameters():
         DriftPlusPenalty(v=0, target_utilisation=0.5)
     with pytest.raises(ValueError):
         DriftPlusPenalty(v=1, target_utilisation=1.5)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_vectorised_estimates_match_the_engine(seed):
+    sites, rtt, ci = small_world(seed)
+    t = small_tasks(seed, n=20)
+    w = fresh(sites, rtt, ci)
+    est, lat = estimate_matrix(w, t), latency_ok(w, t)
+    for k in range(len(t)):
+        assert est[k] == pytest.approx(w.carbon_estimate(t, k), rel=1e-12)
+        for s in range(len(sites)):
+            e = w.exec_s(t.work_s[k], s)
+            assert lat[k, s] == (rtt[t.home[k], s] + e * 1000.0 <= t.budget_ms[k])
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_solver_bound_and_myopic_order(seed):
+    sites, rtt, ci = small_world(seed)
+    t = small_tasks(seed, n=12)
+    _, status, best, info = place_full(fresh(sites, rtt, ci), t)
+    assert status == "optimal"
+    assert info["dual_bound"] <= best + 1e-9
+    _, _, myopic, _ = place_myopic(fresh(sites, rtt, ci), t)
+    assert myopic >= info["dual_bound"] - 1e-9

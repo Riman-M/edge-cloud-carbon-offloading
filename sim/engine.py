@@ -197,6 +197,8 @@ def account(world: World, tasks: Tasks, choice: np.ndarray) -> dict:
             "core_seconds": float(load.sum()),
             "dynamic_g": d,
             "idle_g": i,
+            "dynamic_it_j": float(dyn_j.sum()),
+            "idle_it_j": float(idle_j.sum()),
         })
 
     placed = choice >= 0
@@ -207,6 +209,10 @@ def account(world: World, tasks: Tasks, choice: np.ndarray) -> dict:
         raise RuntimeError("an offloaded task is beyond the carbon-intensity window")
     ci_home = world.ci[regions[tasks.home[moved]], hours]
     trans_g = float(np.sum(tasks.nbytes[moved] * world.net_j_per_byte * ci_home) / J_PER_KWH)
+    trans_j = np.bincount(tasks.home[moved], weights=tasks.nbytes[moved] * world.net_j_per_byte,
+                          minlength=n_sites)
+    for s, row in enumerate(site_rows):
+        row["transmission_from_j"] = float(trans_j[s])
 
     roles = np.array([s.role for s in world.sites])
     n = len(tasks)

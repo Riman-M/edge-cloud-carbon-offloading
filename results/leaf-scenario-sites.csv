@@ -1,0 +1,11 @@
+site,role,hosts,cores,idle_w,max_w
+edge-CISO,edge,1.0,32,230.0,420.0
+edge-ERCO,edge,1.0,32,230.0,420.0
+edge-PJM,edge,1.0,32,230.0,420.0
+edge-NYISO,edge,1.0,32,230.0,420.0
+edge-ISNE,edge,6.0,32,230.0,420.0
+edge-FPL,edge,1.0,32,230.0,420.0
+edge-BPAT,edge,1.0,32,230.0,420.0
+cloud-westus,cloud,,64,225.0,584.0
+cloud-southcentralus,cloud,,64,225.0,584.0
+cloud-eastus,cloud,,64,225.0,584.0

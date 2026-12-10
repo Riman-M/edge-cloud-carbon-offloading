@@ -1,0 +1,2 @@
+window,seed,start_slot,minutes,load_multiplier,allowance_ms,data,policy,net_j_per_byte,tasks,share_local,share_peer_edge,share_cloud
+calibration-april-2021,0,909,60,1,80.0,mixed,carbon-greedy,2.4e-07,83597,0.28207950046054286,0.6709212053064105,0.04699929423304664

@@ -114,23 +114,48 @@ def edge_utilisation(world, sites) -> float:
     return float(sum(world.used[i, :7 * 1440].sum() for i in edge) / cap)
 
 
+CHUNK_ROWS = 5_000_000
+
+
 def arrival_slots(ctx: Context) -> np.ndarray:
+    """Slot of every arrivals row (int32, built in place to keep memory low)."""
     a = ctx.arrivals
-    return ((a["day"].to_numpy(np.int64) - ctx.first_day) * SLOTS_PER_DAY
-            + a["minute"].to_numpy(np.int64))
+    slots = a["day"].to_numpy().astype(np.int32)
+    slots -= ctx.first_day
+    slots *= SLOTS_PER_DAY
+    slots += a["minute"].to_numpy()
+    return slots
 
 
 def peak_slot(ctx: Context, slots) -> int:
-    """Minute of the week with the largest expected execution demand (unthinned trace)."""
-    dur = ctx.functions[["day", "function_id", "avg_duration_ms"]]
-    rows = ctx.arrivals[["day", "function_id", "count"]].merge(
-        dur, on=["day", "function_id"], how="left", validate="many_to_one")
-    if rows["avg_duration_ms"].isna().any():
+    """Minute of the week with the largest expected execution demand (unthinned trace).
+
+    Demand is invocations times the function's mean duration that day, summed
+    per minute. Durations are looked up in a dense day by function table and
+    the arrivals are processed in chunks, so no large merge is needed.
+    """
+    f = ctx.functions
+    if f.duplicated(["day", "function_id"]).any():
+        raise SystemExit("ERROR: a function has more than one duration record for a day")
+    day_off = f["day"].to_numpy(np.int64) - ctx.first_day
+    fid = f["function_id"].to_numpy(np.int64)
+    if day_off.min() < 0 or day_off.max() > 6 or fid.min() < 0:
+        raise SystemExit("ERROR: function records outside the window or with negative ids")
+    table = np.full((7, int(fid.max()) + 1), np.nan)
+    table[day_off, fid] = f["avg_duration_ms"].to_numpy(float) / 1000.0
+
+    a = ctx.arrivals
+    day, func, count = a["day"].to_numpy(), a["function_id"].to_numpy(), a["count"].to_numpy()
+    if func.max() >= table.shape[1]:
         raise SystemExit("ERROR: an invocation has no duration for its day")
-    demand = np.bincount(slots, weights=rows["count"].to_numpy(float)
-                         * rows["avg_duration_ms"].to_numpy(float) / 1000.0,
-                         minlength=WEEK_SLOTS)
-    return int(np.argmax(demand[:WEEK_SLOTS]))
+    demand = np.zeros(WEEK_SLOTS)
+    for i in range(0, len(a), CHUNK_ROWS):
+        j = slice(i, i + CHUNK_ROWS)
+        dur = table[day[j].astype(np.int64) - ctx.first_day, func[j]]
+        if np.isnan(dur).any():
+            raise SystemExit("ERROR: an invocation has no duration for its day")
+        demand += np.bincount(slots[j], weights=count[j] * dur, minlength=WEEK_SLOTS)[:WEEK_SLOTS]
+    return int(np.argmax(demand))
 
 
 def window_tasks(ctx: Context, slots, seed, start, minutes, mult, allowance_ms, data):

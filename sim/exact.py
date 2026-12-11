@@ -107,7 +107,9 @@ def solve(world, tasks, idx, est, lat_ok, m_penalty=None, time_limit_s=None):
     any total carbon, but each stage has a well-scaled objective, so the
     solver's tolerances apply to rejections and to carbon separately. Stage 2
     costs are divided by the median task estimate, so they are of order one.
-    m_penalty is accepted for compatibility and not used.
+    m_penalty is accepted for compatibility and not used. Each stage has its
+    own time limit (time_limit_s). A stage that stops at the limit still
+    returns a feasible solution and a valid lower bound.
 
     Returns (choice, info). info holds the status ("optimal" only if both
     stages are), the rejections and the solver's lower bound on them, the
@@ -153,8 +155,7 @@ def solve(world, tasks, idx, est, lat_ok, m_penalty=None, time_limit_s=None):
     reject_row = LinearConstraint(coo_matrix((np.ones(nr), (np.zeros(nr), np.arange(nx, n))),
                                              shape=(1, n)), -np.inf, r_star + 0.5)
     cost2 = np.concatenate([carbon * scale, np.zeros(nr)])
-    limit2 = None if time_limit_s is None else max(time_limit_s - s1, 0.1 * time_limit_s)
-    res2, status2, bound2, s2 = _milp(cost2, constraints + [reject_row], n, limit2)
+    res2, status2, bound2, s2 = _milp(cost2, constraints + [reject_row], n, time_limit_s)
 
     choice = np.full(nr, -1, dtype=int)
     on = res2.x[:nx] > 0.5

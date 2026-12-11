@@ -34,7 +34,11 @@ Instances (fixed before this script is first run):
   load multiplier, 80 ms allowance, mixed data) for windows of 1, 2, 5, 10,
   15, 30 and 60 minutes, in that order, and selects the longest window whose
   model build and both solver stages finish as optimal within the time limit
-  (600 s). It stops at the first window that does not.
+  (600 s). It stops at the first window that does not. If not even the
+  1-minute window does, the 1-minute window is used: it is a single slot, the
+  smallest instance the model has, and instances that reach the limit are
+  reported with the solver's lower bounds rather than dropped. Each of the two
+  solver stages has its own 600 s limit.
 - Window start: per replicate, one peak window and one random window. The
   peak window is centred on the minute of the week with the largest expected
   execution demand in the unthinned trace (invocations times mean duration),
@@ -149,7 +153,7 @@ def run_instance(ctx, t, seed, jpb, dpp_vs, time_limit_s):
 
 
 def pilot(ctx, slots, peak, jpb, dpp_vs, time_limit_s):
-    rows, chosen = [], None
+    rows = []
     for minutes in PILOT_MINUTES:
         start = window_starts(0, minutes, peak)[0][1]
         t = instance(ctx, slots, 0, start, minutes, max(MULTIPLIERS), max(ALLOWANCES_MS))
@@ -165,12 +169,26 @@ def pilot(ctx, slots, peak, jpb, dpp_vs, time_limit_s):
               f"build {info['build_s']:.1f} s, solve {info['solve_s']:.1f} s", flush=True)
         if not ok:
             break
-        chosen = minutes
     pd.DataFrame(rows).to_csv(Path("results") / "exact-size-pilot.csv", index=False)
-    if chosen is None:
-        raise SystemExit("ERROR: even the 1-minute window does not solve within the limit")
-    pd.DataFrame({"minutes": [chosen]}).to_csv(Path("results") / "exact-size-selected.csv", index=False)
-    print(f"\nSelected window: {chosen} minutes (results/exact-size-selected.csv)")
+    print(f"\nSelected window: {selected_minutes()} minutes (results/exact-size-selected.csv)")
+
+
+def selected_minutes() -> int:
+    """Window length from the pilot: the longest window solved as optimal within the
+    limit, or the 1-minute window (one slot, the smallest instance) if none was.
+    Written to results/exact-size-selected.csv with the rule that chose it."""
+    pilot_file = Path("results") / "exact-size-pilot.csv"
+    if not pilot_file.exists():
+        raise SystemExit(f"ERROR: {pilot_file} not found; run with --pilot first")
+    p = pd.read_csv(pilot_file)
+    ok = p[p["within_limit"].astype(bool)]
+    if len(ok):
+        minutes, rule = int(ok["minutes"].max()), "longest window solved as optimal within the limit"
+    else:
+        minutes, rule = min(PILOT_MINUTES), "smallest window; none solved as optimal within the limit"
+    pd.DataFrame({"minutes": [minutes], "rule": [rule]}).to_csv(
+        Path("results") / "exact-size-selected.csv", index=False)
+    return minutes
 
 
 def main() -> None:
@@ -204,10 +222,7 @@ def main() -> None:
         pilot(ctx, slots, peak, jpb, dpp_vs, args.time_limit)
         return
 
-    size_file = Path("results") / "exact-size-selected.csv"
-    if not size_file.exists():
-        raise SystemExit(f"ERROR: {size_file} not found; run with --pilot first")
-    minutes = int(pd.read_csv(size_file)["minutes"].iloc[0])
+    minutes = selected_minutes()
     out = Path("results") / f"exact-{WINDOW}.csv"
     rows = []
     for seed in range(args.seeds):

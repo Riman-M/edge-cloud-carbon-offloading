@@ -28,6 +28,7 @@ Usage:
 """
 
 import argparse
+import gc
 import sys
 from pathlib import Path
 
@@ -74,6 +75,10 @@ def main() -> None:
         sites = ctx.site_sets[seed]
         for load in LOAD_LEVELS:
             for data in DATA_CHOICES:
+                # free the previous cell's task arrays before building the next ones,
+                # so two task sets of about 0.5 GB are never held at once
+                t = w = choice = None
+                gc.collect()
                 t = tasks_for(ctx, seed, load, data, drawn)
                 for allowance in ALLOWANCES_MS:
                     t.budget_ms = t.work_s * 1000.0 + allowance
@@ -106,7 +111,8 @@ def main() -> None:
                                          "run_carbon_attributed_edge_always_on_g":
                                              total["carbon_attributed_edge_always_on_g"]})
             print(f"seed {seed} load {load}: {len(rows)} rows", flush=True)
-        del drawn
+        t = w = choice = drawn = None
+        gc.collect()
 
     suffix = f"-without-{args.exclude_destination}" if args.exclude_destination else ""
     out = Path("results") / f"by-home-{args.window}{suffix}.csv"

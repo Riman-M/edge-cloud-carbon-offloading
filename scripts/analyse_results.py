@@ -6,6 +6,7 @@ Reads (all under results/):
     sweep-held-out-july-2021[-latency-robustness].csv
     exact-calibration-april-2021.csv
     by-home-held-out-january-2021.csv, by-home-held-out-july-2021.csv
+    by-home-held-out-january-2021-without-edge-BPAT.csv (and the July file)
 
 Savings are those of carbon-greedy against local-only in the same replicate
 and cell. Carbon-greedy rejects no task in any sweep cell (checked here; the
@@ -35,6 +36,13 @@ Writes:
         tasks ran, and the shares run locally, at a peer edge and in the cloud.
     results/table-destinations.csv
         the same cells: share of all placed tasks that ran at each site.
+    results/table-bpat-exclusion.csv
+        held-out windows, power network model, surveyed edge PUE, fitted
+        latency (exploratory): carbon-greedy saving against local-only on all
+        three bases, with the BPAT edge site open to other homes (from the
+        sweep) and closed to them (from the per-home runs), per allowance:
+        mean, smallest and largest over replicate-cell rows.
+    figures/fig-bpat-exclusion.png
     figures/fig-savings-by-allowance.png
     figures/fig-factor-effects.png
     figures/fig-exact-gap.png
@@ -348,6 +356,75 @@ def fig_by_home(tab: pd.DataFrame, dest_share: pd.DataFrame):
     return fig
 
 
+EXCLUDED = "edge-BPAT"
+
+
+def bpat_exclusion() -> pd.DataFrame:
+    """Per replicate and cell: savings with and without the BPAT edge as a destination."""
+    keys = ["seed", "load", "data", "allowance_ms"]
+    frames = []
+    for window in ("held-out-january-2021", "held-out-july-2021"):
+        sweep = pd.read_csv(RESULTS / f"sweep-{window}.csv")
+        sweep = sweep[(sweep["network_model"] == "power") & (sweep["edge_pue"] == "survey")]
+        path = RESULTS / f"by-home-{window}-without-{EXCLUDED}.csv"
+        if not path.is_file():
+            raise SystemExit(f"ERROR: {path} not found; run scripts/run_by_home.py --exclude-destination {EXCLUDED}")
+        wo = pd.read_csv(path)
+        wo = (wo.groupby(keys + ["policy"])[["run_" + c for c in BASES.values()]].first()
+                .rename(columns=lambda c: c[4:]).reset_index())
+        lo_with = sweep[sweep["policy"] == "local-only"].set_index(keys)[list(BASES.values())]
+        lo_wo = wo[wo["policy"] == "local-only"].set_index(keys)[list(BASES.values())]
+        if not lo_wo.index.sort_values().equals(lo_with.index.sort_values()):
+            raise SystemExit(f"ERROR: the exclusion run and the sweep cover different cells ({window})")
+        rel = ((lo_wo - lo_with.loc[lo_wo.index]).abs() / lo_with.loc[lo_wo.index]).max().max()
+        if rel > 1e-9:
+            raise SystemExit(f"ERROR: local-only differs between the sweep and the exclusion run ({rel})")
+        for case, src in (("open", sweep), ("closed", wo)):
+            cg = src[src["policy"] == "carbon-greedy"].set_index(keys)[list(BASES.values())]
+            lo = src[src["policy"] == "local-only"].set_index(keys)[list(BASES.values())].loc[cg.index]
+            sv = 100.0 * (1.0 - cg / lo)
+            sv.columns = list(BASES)
+            sv = sv.reset_index()
+            sv["window"], sv["bpat_destination"] = window, case
+            frames.append(sv)
+    return pd.concat(frames)
+
+
+def table_bpat(sv: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for (case, a), g in sv.groupby(["bpat_destination", "allowance_ms"]):
+        for b in BASES:
+            rows.append({"bpat_destination": case, "allowance_ms": a, "basis": b, "rows": len(g),
+                         "saving_pct_mean": g[b].mean(), "saving_pct_min": g[b].min(),
+                         "saving_pct_max": g[b].max(), "rows_positive": int((g[b] > 0).sum())})
+    return pd.DataFrame(rows)
+
+
+def fig_bpat(tab: pd.DataFrame):
+    fig, axes = plt.subplots(1, 3, figsize=(7.0, 2.5))
+    style = {"open": ("#1f3f73", "o", "-", "BPAT open to other regions"),
+             "closed": ("#c4661f", "s", "--", "BPAT closed to other regions")}
+    titles = {"dynamic": "Dynamic: BPAT carries the 80 ms cut",
+              "off_when_empty": "Hosts off when empty",
+              "always_on": "Always on: below zero without BPAT"}
+    for ax, b in zip(axes, BASES):
+        for case, (col, mk, ls, label) in style.items():
+            g = tab[(tab["bpat_destination"] == case) & (tab["basis"] == b)].sort_values("allowance_ms")
+            x = g["allowance_ms"].to_numpy()
+            ax.fill_between(x, g["saving_pct_min"], g["saving_pct_max"], color=col, alpha=0.10, lw=0)
+            ax.plot(x, g["saving_pct_mean"], color=col, marker=mk, ls=ls, ms=3.5, lw=1.3, label=label)
+        ax.axhline(0, color="#6B6B6B", lw=0.6)
+        ax.set_xticks([0, 20, 40, 80])
+        ax.set_xlabel("Latency allowance (ms)")
+        ax.set_title(titles[b])
+        ax.margins(x=0.04, y=0.06)
+    axes[0].set_ylabel("Saving vs local-only (%)")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.tight_layout(w_pad=1.2, rect=(0, 0.1, 1, 1))
+    fig.legend(handles, labels, loc="lower center", ncol=2, bbox_to_anchor=(0.5, 0.0))
+    return fig
+
+
 def main() -> None:
     plt.rcParams.update(STYLE)
     FIGURES.mkdir(exist_ok=True)
@@ -367,7 +444,11 @@ def main() -> None:
     t5 = table_destinations(dest)
     t5.to_csv(RESULTS / "table-destinations.csv", index=False)
 
-    for name, fig in (("fig-by-home", fig_by_home(t4, t5)),
+    t6 = table_bpat(bpat_exclusion())
+    t6.to_csv(RESULTS / "table-bpat-exclusion.csv", index=False)
+
+    for name, fig in (("fig-bpat-exclusion", fig_bpat(t6)),
+                      ("fig-by-home", fig_by_home(t4, t5)),
                       ("fig-savings-by-allowance", fig_savings(runs)),
                       ("fig-factor-effects", fig_factors(t2)),
                       ("fig-exact-gap", fig_exact())):

@@ -42,11 +42,15 @@ Writes:
         three bases, with the BPAT edge site open to other homes (from the
         sweep) and closed to them (from the per-home runs), per allowance:
         mean, smallest and largest over replicate-cell rows.
-    figures/fig-bpat-exclusion.png
-    figures/fig-savings-by-allowance.png
-    figures/fig-factor-effects.png
-    figures/fig-exact-gap.png
-    figures/fig-by-home.png
+    figures/fig-bpat-exclusion.pdf
+    figures/fig-savings-by-allowance.pdf
+    figures/fig-factor-effects.pdf
+    figures/fig-exact-gap.pdf
+    figures/fig-by-home.pdf
+        vector files with TrueType fonts embedded, for submission (the journal
+        asks charts to be vector art, or bitmaps of at least 1000 dpi). Each
+        figure is also written as a 400 dpi PNG of the same name for viewing in
+        the repository; the PDF is the file of record.
 
 Usage:
     python scripts/analyse_results.py
@@ -426,6 +430,22 @@ def fig_bpat(tab: pd.DataFrame):
     return fig
 
 
+def check_pdf_fonts(path: Path) -> None:
+    """Stop if a figure PDF holds a Type 3 font or a font that is not embedded.
+
+    Matplotlib writes font dictionaries as plain text, so the markers can be
+    read from the file directly: /FontFile2 is an embedded TrueType program.
+    """
+    raw = path.read_bytes()
+    if b"/Subtype /Type3" in raw:
+        raise SystemExit(f"ERROR: {path.name} contains a Type 3 font; set pdf.fonttype to 42")
+    fonts = raw.count(b"/Type /Font ")
+    embedded = raw.count(b"/FontFile2")
+    if fonts == 0 or embedded == 0:
+        raise SystemExit(f"ERROR: {path.name} has no embedded TrueType font "
+                         f"({fonts} font dictionaries, {embedded} embedded programs)")
+
+
 def main() -> None:
     plt.rcParams.update(STYLE)
     FIGURES.mkdir(exist_ok=True)
@@ -453,8 +473,11 @@ def main() -> None:
                       ("fig-savings-by-allowance", fig_savings(runs)),
                       ("fig-factor-effects", fig_factors(t2)),
                       ("fig-exact-gap", fig_exact())):
+        # No creation date in the PDF, so a rerun on the same results gives the same file.
+        fig.savefig(FIGURES / f"{name}.pdf", metadata={"CreationDate": None})
         fig.savefig(FIGURES / f"{name}.png")
         plt.close(fig)
+        check_pdf_fonts(FIGURES / f"{name}.pdf")
 
     shares = (t2.drop_duplicates(["allowance_ms", "basis", "factor"])
                 .pivot_table(index=["allowance_ms", "basis"], columns="factor", values="variance_share"))
@@ -462,7 +485,8 @@ def main() -> None:
     print(shares.round(3).to_string())
     print("\nEdge PUE contribution (survey minus nearest-cloud, percentage points):")
     print(t3.round(2).to_string(index=False))
-    print("\nWrote results/table-*.csv and figures/fig-*.png")
+    print("\nWrote results/table-*.csv, figures/fig-*.pdf (fonts embedded, checked) "
+          "and figures/fig-*.png previews")
 
 
 if __name__ == "__main__":

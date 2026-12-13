@@ -82,8 +82,8 @@ BASIS_TITLE = {
 }
 SAVINGS_TITLE = {
     "dynamic": "Dynamic: largest cut at 80 ms",
-    "off_when_empty": "Hosts off when empty: wide spread",
-    "always_on": "Edge always on: near zero at best",
+    "off_when_empty": "Off when empty: wide spread",
+    "always_on": "Always on: near zero at best",
 }
 FACTORS = {
     "window": ("Month", {"held-out-january-2021": "January", "held-out-july-2021": "July"}),
@@ -98,6 +98,7 @@ COLOURS = {"held-out-january-2021": "#1f5fa8", "held-out-july-2021": "#c4661f",
 MARKERS = {"held-out-january-2021": "o", "held-out-july-2021": "s", "calibration-april-2021": "^"}
 
 STYLE = {
+    "font.family": "DejaVu Sans",   # ships with matplotlib, so every machine draws the same
     "font.size": 9, "axes.titlesize": 9, "axes.labelsize": 9, "legend.fontsize": 8,
     "xtick.labelsize": 7, "ytick.labelsize": 7, "axes.spines.top": False,
     "axes.spines.right": False, "xtick.direction": "out", "ytick.direction": "out",
@@ -186,7 +187,7 @@ def table_pue(held: pd.DataFrame) -> pd.DataFrame:
 
 
 def fig_savings(runs):
-    fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.5))
+    fig, axes = plt.subplots(1, 3, figsize=(7.0, 2.5))
     for ax, b in zip(axes, BASES):
         for window in ("held-out-january-2021", "held-out-july-2021"):
             for robust in (False, True):
@@ -404,9 +405,9 @@ def fig_bpat(tab: pd.DataFrame):
     fig, axes = plt.subplots(1, 3, figsize=(7.0, 2.5))
     style = {"open": ("#1f3f73", "o", "-", "BPAT open to other regions"),
              "closed": ("#c4661f", "s", "--", "BPAT closed to other regions")}
-    titles = {"dynamic": "Dynamic: BPAT carries the 80 ms cut",
+    titles = {"dynamic": "Dynamic: BPAT carries it",
               "off_when_empty": "Hosts off when empty",
-              "always_on": "Always on: below zero without BPAT"}
+              "always_on": "Always on: negative without BPAT"}
     for ax, b in zip(axes, BASES):
         for case, (col, mk, ls, label) in style.items():
             g = tab[(tab["bpat_destination"] == case) & (tab["basis"] == b)].sort_values("allowance_ms")

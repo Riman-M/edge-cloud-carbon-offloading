@@ -5,6 +5,7 @@ Reads (all under results/):
     sweep-held-out-january-2021[-latency-robustness].csv
     sweep-held-out-july-2021[-latency-robustness].csv
     exact-calibration-april-2021.csv
+    by-home-held-out-january-2021.csv, by-home-held-out-july-2021.csv
 
 Savings are those of carbon-greedy against local-only in the same replicate
 and cell. Carbon-greedy rejects no task in any sweep cell (checked here; the
@@ -26,9 +27,18 @@ Writes:
         held-out windows, fitted latency: saving with surveyed edge PUE minus
         saving with edge PUE set to the nearest cloud's, paired by replicate
         and cell; the part of the saving that comes from facility efficiency.
+    results/table-by-home.csv
+        held-out windows, power network model, surveyed edge PUE, fitted
+        latency (exploratory, added after the held-out runs): per month,
+        allowance and home site, the mean dynamic saving of the home site's
+        tasks, the mean carbon intensity of its grid and of the grids where its
+        tasks ran, and the shares run locally, at a peer edge and in the cloud.
+    results/table-destinations.csv
+        the same cells: share of all placed tasks that ran at each site.
     figures/fig-savings-by-allowance.png
     figures/fig-factor-effects.png
     figures/fig-exact-gap.png
+    figures/fig-by-home.png
 
 Usage:
     python scripts/analyse_results.py
@@ -259,6 +269,85 @@ def fig_exact():
     return fig
 
 
+HOME_KEYS = ["window", "seed", "load", "data", "allowance_ms", "home_site"]
+
+
+def by_home_savings():
+    """Per home site and cell: carbon-greedy against local-only, dynamic basis."""
+    frames = []
+    for window in ("held-out-january-2021", "held-out-july-2021"):
+        path = RESULTS / f"by-home-{window}.csv"
+        if not path.is_file():
+            raise SystemExit(f"ERROR: {path} not found; run scripts/run_by_home.py")
+        frames.append(pd.read_csv(path))
+    d = pd.concat(frames)
+    lo = d[d["policy"] == "local-only"].set_index(HOME_KEYS)
+    cg = d[d["policy"] == "carbon-greedy"].set_index(HOME_KEYS)
+    if lo.index.duplicated().any() or not lo.index.sort_values().equals(cg.index.sort_values()):
+        raise SystemExit("ERROR: local-only and carbon-greedy per-home rows do not pair up")
+    if (cg["placed"] != cg["tasks"]).any():
+        raise SystemExit("ERROR: carbon-greedy rejected tasks in the per-home runs")
+    lo = lo.loc[cg.index]
+    out = pd.DataFrame({
+        "saving_dynamic_pct": 100.0 * (1.0 - cg["dynamic_g"] / lo["dynamic_g"]),
+        "ci_home_g_per_kwh": cg["ci_home_g_per_kwh"],
+        "ci_where_run_g_per_kwh": cg["ci_where_run_g_per_kwh"],
+        "share_local": cg["share_local"], "share_peer_edge": cg["share_peer_edge"],
+        "share_cloud": cg["share_cloud"],
+    }).reset_index()
+    dest = cg[[c for c in cg.columns if c.startswith("to_")]].reset_index()
+    return out, dest
+
+
+def table_by_home(per_home: pd.DataFrame) -> pd.DataFrame:
+    cols = ["saving_dynamic_pct", "ci_home_g_per_kwh", "ci_where_run_g_per_kwh",
+            "share_local", "share_peer_edge", "share_cloud"]
+    return per_home.groupby(["window", "allowance_ms", "home_site"])[cols].mean().reset_index()
+
+
+def table_destinations(dest: pd.DataFrame) -> pd.DataFrame:
+    to = [c for c in dest.columns if c.startswith("to_")]
+    tot = dest.groupby(["window", "allowance_ms"])[to].sum()
+    share = tot.div(tot.sum(axis=1), axis=0)
+    share.columns = [c[3:] for c in to]
+    return share.reset_index()
+
+
+def fig_by_home(tab: pd.DataFrame, dest_share: pd.DataFrame):
+    order = (tab[tab["allowance_ms"] == 80].groupby("home_site")["ci_home_g_per_kwh"]
+             .mean().sort_values().index.tolist())
+    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.8), gridspec_kw={"width_ratios": [1.1, 1]})
+    ax = axes[0]
+    y = np.arange(len(order))
+    for a, mk, col in ((40.0, "s", "#7fa3cf"), (80.0, "D", "#1f3f73")):
+        g = tab[tab["allowance_ms"] == a].groupby("home_site")["saving_dynamic_pct"]
+        lo, hi, mean = g.min().loc[order], g.max().loc[order], g.mean().loc[order]
+        ax.hlines(y, lo, hi, color=col, lw=1.0)
+        ax.scatter(mean, y, marker=mk, s=16, color=col, zorder=3, label=f"{a:.0f} ms")
+    ax.axvline(0, color="#6B6B6B", lw=0.6)
+    ax.set_yticks(y)
+    ax.set_yticklabels([o.replace("edge-", "") for o in order])
+    ax.set_xlabel("Dynamic saving of home tasks (%)")
+    ax.set_title("Every region but BPAT gains at 80 ms")
+    ax.legend(title="Allowance", loc="lower center", bbox_to_anchor=(0.42, 0.0), title_fontsize=8)
+    ax.margins(x=0.06)
+    ax = axes[1]
+    sites = [c for c in dest_share.columns if c not in ("window", "allowance_ms")]
+    m = dest_share.groupby("allowance_ms")[sites].mean()
+    x = np.arange(len(sites))
+    for a, off, col, hatch in ((40.0, -0.2, "#7fa3cf", "////"), (80.0, 0.2, "#1f3f73", "")):
+        ax.bar(x + off, 100 * m.loc[a].values, width=0.38, color=col, hatch=hatch,
+               edgecolor="white", lw=0, label=f"{a:.0f} ms")
+    ax.legend(title="Allowance", loc="upper left", title_fontsize=8)
+    ax.set_xticks(x)
+    ax.set_xticklabels([s.replace("edge-", "").replace("cloud-", "cloud\n") for s in sites],
+                       rotation=90)
+    ax.set_ylabel("Share of all tasks run there (%)")
+    ax.set_title("At 80 ms most work moves to BPAT")
+    fig.tight_layout(w_pad=1.5)
+    return fig
+
+
 def main() -> None:
     plt.rcParams.update(STYLE)
     FIGURES.mkdir(exist_ok=True)
@@ -272,7 +361,14 @@ def main() -> None:
     t3 = table_pue(held)
     t3.to_csv(RESULTS / "table-pue-contribution.csv", index=False)
 
-    for name, fig in (("fig-savings-by-allowance", fig_savings(runs)),
+    per_home, dest = by_home_savings()
+    t4 = table_by_home(per_home)
+    t4.to_csv(RESULTS / "table-by-home.csv", index=False)
+    t5 = table_destinations(dest)
+    t5.to_csv(RESULTS / "table-destinations.csv", index=False)
+
+    for name, fig in (("fig-by-home", fig_by_home(t4, t5)),
+                      ("fig-savings-by-allowance", fig_savings(runs)),
                       ("fig-factor-effects", fig_factors(t2)),
                       ("fig-exact-gap", fig_exact())):
         fig.savefig(FIGURES / f"{name}.png")

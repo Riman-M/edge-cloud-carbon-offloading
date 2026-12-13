@@ -233,3 +233,91 @@ def account(world: World, tasks: Tasks, choice: np.ndarray) -> dict:
         "carbon_pue_overhead_g": pue_overhead_g,
         "sites": site_rows,
     }
+
+
+def task_chunks(horizon_slots, slot, seconds):
+    """Every slot a task occupies: (task position, slot index, core-seconds), as flat arrays."""
+    span = np.ceil(seconds / SLOT_S).astype(np.int64)
+    if len(span) and np.any(slot + span > horizon_slots):
+        raise ValueError("a task runs past the horizon")
+    owner = np.repeat(np.arange(len(span)), span)
+    offset = np.arange(len(owner)) - np.repeat(np.cumsum(span) - span, span)
+    last = offset == span[owner] - 1
+    core_s = np.where(last, seconds[owner] - SLOT_S * (span[owner] - 1), SLOT_S)
+    return owner, slot[owner] + offset, core_s
+
+
+def site_slot_dynamic_g(world: World) -> np.ndarray:
+    """Dynamic carbon (grams, PUE included) of every site in every slot, as in account()."""
+    n_sites, horizon = world.used.shape
+    hours = np.minimum(np.arange(horizon) // 60, world.ci.shape[1] - 1)
+    out = np.zeros((n_sites, horizon))
+    for s, site in enumerate(world.sites):
+        host_cap = site.host.cores * SLOT_S
+        load = world.used[s]
+        active = np.ceil(load / host_cap - 1e-12).astype(int)
+        util = np.divide(load, active * host_cap, out=np.zeros_like(load), where=active > 0)
+        dyn_j = active * (site.host.power(util) - site.host.idle_watts) * SLOT_S
+        out[s] = dyn_j * site.pue * world.ci[site.region, hours] / J_PER_KWH
+    return out
+
+
+def by_home(world: World, tasks: Tasks, choice: np.ndarray, batch: int = 2_000_000) -> list:
+    """Per home site: where its tasks ran and the carbon they caused.
+
+    A site's dynamic carbon in a slot is shared among the tasks running there in
+    proportion to their core-seconds in that slot, so the rows add up to the
+    run's dynamic carbon. Transmission is charged to the home site, as in
+    account(). The carbon intensity a task met is that of its home region and
+    of the region where it ran, in the hour of its arrival slot; both are
+    averaged over the home site's placed tasks.
+    """
+    n_sites = len(world.sites)
+    dyn = site_slot_dynamic_g(world)
+    rate = np.divide(dyn, world.used, out=np.zeros_like(dyn), where=world.used > 0)
+    speed = np.array([s.speed for s in world.sites])
+    regions = np.array([s.region for s in world.sites])
+    roles = np.array([s.role for s in world.sites])
+    exec_g = np.zeros(n_sites)
+    trans_g = np.zeros(n_sites)
+    ci_home_sum = np.zeros(n_sites)
+    ci_exec_sum = np.zeros(n_sites)
+    flows = np.zeros((n_sites, n_sites), dtype=np.int64)
+    for a in range(0, len(tasks), batch):
+        sl = slice(a, a + batch)
+        c, home, slot = choice[sl], tasks.home[sl], tasks.slot[sl]
+        k = np.nonzero(c >= 0)[0]
+        if not len(k):
+            continue
+        owner, t, core_s = task_chunks(world.horizon_slots, slot[k], tasks.work_s[sl][k] / speed[c[k]])
+        exec_g += np.bincount(home[k][owner], weights=core_s * rate[c[k][owner], t], minlength=n_sites)
+        hours = slot[k] // 60
+        if np.any(hours >= world.ci.shape[1]):
+            raise RuntimeError("a task is beyond the carbon-intensity window")
+        ci_h = world.ci[regions[home[k]], hours]
+        ci_e = world.ci[regions[c[k]], hours]
+        ci_home_sum += np.bincount(home[k], weights=ci_h, minlength=n_sites)
+        ci_exec_sum += np.bincount(home[k], weights=ci_e, minlength=n_sites)
+        moved = c[k] != home[k]
+        trans_g += np.bincount(home[k][moved], weights=tasks.nbytes[sl][k][moved]
+                               * world.net_j_per_byte * ci_h[moved] / J_PER_KWH, minlength=n_sites)
+        flows += np.bincount(home[k] * n_sites + c[k], minlength=n_sites * n_sites).reshape(n_sites, n_sites)
+    counts = np.bincount(tasks.home, minlength=n_sites)
+    placed = flows.sum(axis=1)
+    rows = []
+    for h in range(n_sites):
+        if counts[h] == 0:
+            continue
+        cloud = int(flows[h, roles == "cloud"].sum())
+        rows.append({
+            "home_site": world.sites[h].name, "tasks": int(counts[h]), "placed": int(placed[h]),
+            "share_local": flows[h, h] / counts[h],
+            "share_peer_edge": (placed[h] - flows[h, h] - cloud) / counts[h],
+            "share_cloud": cloud / counts[h],
+            "execution_g": float(exec_g[h]), "transmission_g": float(trans_g[h]),
+            "dynamic_g": float(exec_g[h] + trans_g[h]),
+            "ci_home_g_per_kwh": ci_home_sum[h] / placed[h] if placed[h] else np.nan,
+            "ci_where_run_g_per_kwh": ci_exec_sum[h] / placed[h] if placed[h] else np.nan,
+            **{f"to_{world.sites[d].name}": int(flows[h, d]) for d in range(n_sites)},
+        })
+    return rows

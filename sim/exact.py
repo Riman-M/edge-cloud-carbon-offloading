@@ -18,7 +18,7 @@ import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
 
-from .engine import J_PER_KWH, SLOT_S
+from .engine import J_PER_KWH, task_chunks
 
 
 def _site_arrays(world):
@@ -61,18 +61,8 @@ def linear_objective(est: np.ndarray, choice: np.ndarray, m_penalty: float) -> f
 
 
 def _chunks(world, slot, seconds):
-    """Per task: (slot index, core-seconds) of every slot it occupies, as flat arrays.
-
-    Also returns, for each entry, the position of its task in the input arrays.
-    """
-    span = np.ceil(seconds / SLOT_S).astype(np.int64)
-    if len(span) and np.any(slot + span > world.horizon_slots):
-        raise ValueError("a task runs past the horizon")
-    owner = np.repeat(np.arange(len(span)), span)
-    offset = np.arange(len(owner)) - np.repeat(np.cumsum(span) - span, span)
-    last = offset == span[owner] - 1
-    core_s = np.where(last, seconds[owner] - SLOT_S * (span[owner] - 1), SLOT_S)
-    return owner, slot[owner] + offset, core_s
+    """Per task: (position, slot index, core-seconds) of every slot it occupies."""
+    return task_chunks(world.horizon_slots, slot, seconds)
 
 
 MIP_REL_GAP = 1e-4   # HiGHS default, stated explicitly: stop within 0.01 percent of the lower bound

@@ -1,0 +1,291 @@
+"""Tables and figures for the paper, built only from committed result files.
+
+Reads (all under results/):
+    sweep-calibration-april-2021[-latency-robustness].csv
+    sweep-held-out-january-2021[-latency-robustness].csv
+    sweep-held-out-july-2021[-latency-robustness].csv
+    exact-calibration-april-2021.csv
+
+Savings are those of carbon-greedy against local-only in the same replicate
+and cell. Carbon-greedy rejects no task in any sweep cell (checked here; the
+script stops otherwise), so the comparison rule of the design note holds.
+
+Writes:
+    results/table-savings-by-allowance.csv
+        per run and allowance, for each carbon basis: mean, smallest and
+        largest cell mean over the 48 cells (factor combinations), and the
+        number of cells with a positive saving.
+    results/table-factor-effects.csv
+        held-out windows, fitted latency: for each allowance and basis, the
+        mean saving at every level of every factor (month, load, data volume,
+        network energy model, edge PUE), and each factor's share of the
+        variance of the saving over all replicate-cell rows (main-effect sum
+        of squares over total sum of squares; the design is a full factorial,
+        so main effects are orthogonal).
+    results/table-pue-contribution.csv
+        held-out windows, fitted latency: saving with surveyed edge PUE minus
+        saving with edge PUE set to the nearest cloud's, paired by replicate
+        and cell; the part of the saving that comes from facility efficiency.
+    figures/fig-savings-by-allowance.png
+    figures/fig-factor-effects.png
+    figures/fig-exact-gap.png
+
+Usage:
+    python scripts/analyse_results.py
+"""
+
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt                                    # noqa: E402
+import numpy as np                                                 # noqa: E402
+import pandas as pd                                                # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+RESULTS = ROOT / "results"
+FIGURES = ROOT / "figures"
+
+RUNS = {
+    "calibration-april-2021": "April (calibration)",
+    "held-out-january-2021": "January",
+    "held-out-july-2021": "July",
+}
+CELL = ["load", "data", "allowance_ms", "network_model", "edge_pue"]
+BASES = {
+    "dynamic": "carbon_dynamic_g",
+    "off_when_empty": "carbon_attributed_g",
+    "always_on": "carbon_attributed_edge_always_on_g",
+}
+BASIS_TITLE = {
+    "dynamic": "Dynamic carbon",
+    "off_when_empty": "Attributed, hosts off when empty",
+    "always_on": "Attributed, edge always on",
+}
+SAVINGS_TITLE = {
+    "dynamic": "Dynamic: largest cut at 80 ms",
+    "off_when_empty": "Hosts off when empty: wide spread",
+    "always_on": "Edge always on: near zero at best",
+}
+FACTORS = {
+    "window": ("Month", {"held-out-january-2021": "January", "held-out-july-2021": "July"}),
+    "load": ("Load", {0.25: "25 %", 0.5: "50 %", 1.0: "100 %"}),
+    "data": ("Data per task", {"1kB": "1 kB", "image-224": "224 px image",
+                               "frame-1080p": "1080p frame", "mixed": "Mixed"}),
+    "network_model": ("Network energy", {"power": "Power model", "intensity": "Upper bound"}),
+    "edge_pue": ("Edge PUE", {"survey": "Survey (1.56)", "nearest-cloud": "Nearest cloud"}),
+}
+COLOURS = {"held-out-january-2021": "#1f5fa8", "held-out-july-2021": "#c4661f",
+           "calibration-april-2021": "#6b6b6b"}
+MARKERS = {"held-out-january-2021": "o", "held-out-july-2021": "s", "calibration-april-2021": "^"}
+
+STYLE = {
+    "font.size": 9, "axes.titlesize": 9, "axes.labelsize": 9, "legend.fontsize": 8,
+    "xtick.labelsize": 7, "ytick.labelsize": 7, "axes.spines.top": False,
+    "axes.spines.right": False, "xtick.direction": "out", "ytick.direction": "out",
+    "axes.titlelocation": "left", "axes.titleweight": "normal", "legend.frameon": False,
+    "savefig.dpi": 400, "savefig.bbox": "tight", "pdf.fonttype": 42, "ps.fonttype": 42,
+}
+
+
+def savings(path: Path) -> pd.DataFrame:
+    """Per replicate and cell: carbon-greedy saving against local-only, in percent."""
+    if not path.is_file():
+        raise SystemExit(f"ERROR: {path} not found")
+    d = pd.read_csv(path)
+    keys = ["seed"] + CELL
+    local = d[d["policy"] == "local-only"].set_index(keys)
+    cg = d[d["policy"] == "carbon-greedy"].set_index(keys)
+    if local.index.duplicated().any() or cg.index.duplicated().any():
+        raise SystemExit(f"ERROR: duplicate rows per replicate and cell in {path.name}")
+    if (local["violation_rate"] > 0).any() or (cg["violation_rate"] > 0).any():
+        raise SystemExit(f"ERROR: local-only or carbon-greedy rejected tasks in {path.name}")
+    if not cg.index.sort_values().equals(local.index.sort_values()):
+        raise SystemExit(f"ERROR: carbon-greedy and local-only cover different cells in {path.name}")
+    local = local.loc[cg.index]
+    out = pd.DataFrame(index=cg.index)
+    for name, col in BASES.items():
+        out[name] = 100.0 * (1.0 - cg[col] / local[col])
+    for col in ("share_local", "share_peer_edge", "share_cloud"):
+        out[col] = cg[col]
+    out = out.reset_index()
+    out["window"] = d["window"].iloc[0]
+    return out
+
+
+def load_all():
+    runs = {}
+    for window in RUNS:
+        for robust in (False, True):
+            name = f"sweep-{window}{'-latency-robustness' if robust else ''}.csv"
+            s = savings(RESULTS / name)
+            s["latency"] = "plus-14.2-ms" if robust else "fitted"
+            runs[(window, robust)] = s
+    return runs
+
+
+def table_by_allowance(runs) -> pd.DataFrame:
+    rows = []
+    for (window, robust), s in runs.items():
+        cell_means = s.groupby(CELL)[list(BASES)].mean().reset_index()
+        for a, g in cell_means.groupby("allowance_ms"):
+            for b in BASES:
+                rows.append({"window": window, "latency": "plus-14.2-ms" if robust else "fitted",
+                             "allowance_ms": a, "basis": b, "cells": len(g),
+                             "saving_pct_mean": g[b].mean(), "saving_pct_min": g[b].min(),
+                             "saving_pct_max": g[b].max(), "cells_positive": int((g[b] > 0).sum())})
+    return pd.DataFrame(rows)
+
+
+def table_factors(held: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for a, g in held[held["allowance_ms"] > 0].groupby("allowance_ms"):
+        for b in BASES:
+            y = g[b]
+            total = float(((y - y.mean()) ** 2).sum())
+            for f, (label, levels) in FACTORS.items():
+                means = g.groupby(f)[b].agg(["mean", "size"])
+                ss = float((means["size"] * (means["mean"] - y.mean()) ** 2).sum())
+                for level, r in means.iterrows():
+                    rows.append({"allowance_ms": a, "basis": b, "factor": label,
+                                 "level": levels[level], "rows": int(r["size"]),
+                                 "saving_pct_mean": r["mean"],
+                                 "variance_share": ss / total if total > 0 else np.nan})
+    return pd.DataFrame(rows)
+
+
+def table_pue(held: pd.DataFrame) -> pd.DataFrame:
+    keys = ["window", "seed", "load", "data", "allowance_ms", "network_model"]
+    s = held.set_index(keys + ["edge_pue"])[list(BASES)].unstack("edge_pue")
+    rows = []
+    for b in BASES:
+        diff = (s[(b, "survey")] - s[(b, "nearest-cloud")]).rename("diff").reset_index()
+        for a, g in diff.groupby("allowance_ms"):
+            rows.append({"allowance_ms": a, "basis": b, "pairs": len(g),
+                         "survey_minus_nearest_cloud_pct_mean": g["diff"].mean(),
+                         "min": g["diff"].min(), "max": g["diff"].max()})
+    return pd.DataFrame(rows)
+
+
+def fig_savings(runs):
+    fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.5))
+    for ax, b in zip(axes, BASES):
+        for window in ("held-out-january-2021", "held-out-july-2021"):
+            for robust in (False, True):
+                cm = runs[(window, robust)].groupby(CELL)[b].mean().reset_index()
+                g = cm.groupby("allowance_ms")[b]
+                x = np.array(sorted(cm["allowance_ms"].unique()))
+                ax.fill_between(x, g.min().loc[x], g.max().loc[x], color=COLOURS[window],
+                                alpha=0.10 if not robust else 0.0, lw=0)
+                ax.plot(x, g.mean().loc[x], color=COLOURS[window], marker=MARKERS[window],
+                        ms=3.5, lw=1.4 if not robust else 1.0, ls="-" if not robust else "--",
+                        mfc=COLOURS[window] if not robust else "white",
+                        label=f"{RUNS[window]}{', +14.2 ms' if robust else ''}")
+        ax.axhline(0, color="#6B6B6B", lw=0.6)
+        ax.set_xticks([0, 20, 40, 80])
+        ax.set_xlabel("Latency allowance (ms)")
+        ax.set_title(SAVINGS_TITLE[b])
+        ax.margins(x=0.04, y=0.06)
+    axes[0].set_ylabel("Saving vs local-only (%)")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.tight_layout(w_pad=1.2, rect=(0, 0.1, 1, 1))
+    fig.legend(handles, labels, loc="lower center", ncol=4, handlelength=2.2,
+               bbox_to_anchor=(0.5, 0.0))
+    return fig
+
+
+FACTOR_TITLE = {"dynamic": "Dynamic, 80 ms: data and network lead",
+                "always_on": "Edge always on, 80 ms: load leads"}
+
+
+def fig_factors(fac: pd.DataFrame, allowance=80.0):
+    sel = fac[fac["allowance_ms"] == allowance]
+    order = [(label, levels[k]) for label, levels in FACTORS.values() for k in levels]
+    fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.4), sharey=True)
+    for ax, b in zip(axes, ("dynamic", "always_on")):
+        s = sel[sel["basis"] == b].set_index(["factor", "level"])
+        y = np.arange(len(order))[::-1]
+        vals = [s.loc[o, "saving_pct_mean"] for o in order]
+        ax.scatter(vals, y, s=14, color="#1f5fa8", zorder=3)
+        grand = sel[sel["basis"] == b].groupby("factor")["saving_pct_mean"].mean().iloc[0]
+        ax.axvline(grand, color="#6B6B6B", lw=0.6, ls=":")
+        ax.set_title(FACTOR_TITLE[b])
+        ax.set_xlabel("Mean saving vs local-only (%)")
+        ax.margins(x=0.08)
+    axes[0].set_yticks(np.arange(len(order))[::-1])
+    axes[0].set_yticklabels([f"{f}: {lvl}" for f, lvl in order])
+    fig.tight_layout(w_pad=1.0)
+    return fig
+
+
+def fig_exact():
+    path = RESULTS / "exact-calibration-april-2021.csv"
+    if not path.is_file():
+        raise SystemExit(f"ERROR: {path} not found")
+    d = pd.read_csv(path)
+    cg = d[d["policy"] == "carbon-greedy"].copy()
+    cg["extra_pct"] = 100.0 * cg["extra_rejections"] / cg["tasks"]
+    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.6))
+    shade = {20.0: "#9bb7d9", 40.0: "#4f80bf", 80.0: "#1f3f73"}
+    mark = {20.0: "o", 40.0: "s", 80.0: "D"}
+    offs = {20.0: -0.12, 40.0: 0.0, 80.0: 0.12}
+    loads = sorted(cg["load_multiplier"].unique())
+    pos = {m: i for i, m in enumerate(loads)}
+    for a in (20.0, 40.0, 80.0):
+        g = cg[cg["allowance_ms"] == a]
+        x = g["load_multiplier"].map(pos) + offs[a]
+        axes[0].scatter(x, g["extra_pct"], s=9, color=shade[a], marker=mark[a],
+                        alpha=0.8, label=f"{a:.0f} ms")
+        same = g.dropna(subset=["gap_to_exact_pct"])
+        axes[1].scatter(same["load_multiplier"].map(pos) + offs[a], same["gap_to_exact_pct"],
+                        s=9, color=shade[a], marker=mark[a], alpha=0.8)
+    for ax in axes:
+        ax.set_xticks(range(len(loads)))
+        ax.set_xticklabels([f"x{m:g}" for m in loads])
+        ax.set_xlabel("Load (multiple of reference)")
+        ax.margins(x=0.08, y=0.06)
+    axes[0].set_ylabel("Extra rejected tasks (%)")
+    axes[0].set_title("Carbon-greedy rejects more than needed under load")
+    axes[0].legend(title="Allowance", loc="upper left", title_fontsize=8)
+    axes[1].set_ylabel("Carbon above exact (%)")
+    axes[1].set_title("At equal rejections, within 10 % of exact")
+    missing = [a for a in (20.0, 40.0, 80.0)
+               if cg[(cg["allowance_ms"] == a) & (cg["load_multiplier"] == loads[-1])]
+               ["gap_to_exact_pct"].notna().sum() == 0]
+    for a in missing:
+        axes[1].text(pos[loads[-1]] + offs[a], 0, "n.d.", ha="center", va="bottom",
+                     fontsize=7, color="#6B6B6B")
+    fig.tight_layout(w_pad=1.5)
+    return fig
+
+
+def main() -> None:
+    plt.rcParams.update(STYLE)
+    FIGURES.mkdir(exist_ok=True)
+    runs = load_all()
+
+    t1 = table_by_allowance(runs)
+    t1.to_csv(RESULTS / "table-savings-by-allowance.csv", index=False)
+    held = pd.concat([runs[(w, False)] for w in ("held-out-january-2021", "held-out-july-2021")])
+    t2 = table_factors(held)
+    t2.to_csv(RESULTS / "table-factor-effects.csv", index=False)
+    t3 = table_pue(held)
+    t3.to_csv(RESULTS / "table-pue-contribution.csv", index=False)
+
+    for name, fig in (("fig-savings-by-allowance", fig_savings(runs)),
+                      ("fig-factor-effects", fig_factors(t2)),
+                      ("fig-exact-gap", fig_exact())):
+        fig.savefig(FIGURES / f"{name}.png")
+        plt.close(fig)
+
+    shares = (t2.drop_duplicates(["allowance_ms", "basis", "factor"])
+                .pivot_table(index=["allowance_ms", "basis"], columns="factor", values="variance_share"))
+    print("Share of variance of the saving explained by each factor (held-out, fitted latency):")
+    print(shares.round(3).to_string())
+    print("\nEdge PUE contribution (survey minus nearest-cloud, percentage points):")
+    print(t3.round(2).to_string(index=False))
+    print("\nWrote results/table-*.csv and figures/fig-*.png")
+
+
+if __name__ == "__main__":
+    main()

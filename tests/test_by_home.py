@@ -29,3 +29,16 @@ def test_by_home_adds_up(seed, name):
     if name == "local-only":
         assert all(r["share_local"] == pytest.approx(r["placed"] / r["tasks"]) for r in rows)
         assert all(np.isclose(r["ci_home_g_per_kwh"], r["ci_where_run_g_per_kwh"]) for r in rows if r["placed"])
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_an_infinite_round_trip_excludes_a_destination(seed):
+    from sim.fast import place_fast
+    sites, rtt, ci = small_world(seed)
+    rtt = rtt.astype(float).copy()
+    x = int(np.argmin([s.pue for s in sites]))
+    rtt[np.arange(len(sites)) != x, x] = np.inf
+    t = small_tasks(seed, n=12)
+    for choice in (place(fresh(sites, rtt, ci), t, POLICIES["carbon-greedy"]),
+                   place_fast(fresh(sites, rtt, ci), t, "carbon-greedy")):
+        assert not np.any((choice == x) & (t.home != x))

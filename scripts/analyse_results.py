@@ -110,6 +110,20 @@ STYLE = {
     "savefig.dpi": 400, "savefig.bbox": "tight", "pdf.fonttype": 42, "ps.fonttype": 42,
 }
 
+# Cloud regions by the names used in the text and in Table 1.
+SITE_LABEL = {"cloud-westus": "West US", "cloud-southcentralus": "South Central US",
+              "cloud-eastus": "East US"}
+
+
+def label_panels(axes) -> None:
+    """Prefix each panel title with (a), (b), ... so the text can cite single panels."""
+    loc = plt.rcParams["axes.titlelocation"]   # titles sit on the left (STYLE)
+    for letter, ax in zip("abcdefgh", np.ravel(axes)):
+        title = ax.get_title(loc=loc)
+        if not title:
+            raise SystemExit("ERROR: panel without a title; set it before label_panels")
+        ax.set_title(f"({letter}) {title}", loc=loc)
+
 
 def savings(path: Path) -> pd.DataFrame:
     """Per replicate and cell: carbon-greedy saving against local-only, in percent."""
@@ -211,13 +225,14 @@ def fig_savings(runs):
         ax.margins(x=0.04, y=0.06)
     axes[0].set_ylabel("Saving vs local-only (%)")
     handles, labels = axes[0].get_legend_handles_labels()
+    label_panels(axes)
     fig.tight_layout(w_pad=1.2, rect=(0, 0.1, 1, 1))
     fig.legend(handles, labels, loc="lower center", ncol=4, handlelength=2.2,
                bbox_to_anchor=(0.5, 0.0))
     return fig
 
 
-FACTOR_TITLE = {"dynamic": "Dynamic, 80 ms: data and network lead",
+FACTOR_TITLE = {"dynamic": "Dynamic, 80 ms: data, network lead",
                 "always_on": "Edge always on, 80 ms: load leads"}
 
 
@@ -237,6 +252,7 @@ def fig_factors(fac: pd.DataFrame, allowance=80.0):
         ax.margins(x=0.08)
     axes[0].set_yticks(np.arange(len(order))[::-1])
     axes[0].set_yticklabels([f"{f}: {lvl}" for f, lvl in order])
+    label_panels(axes)
     fig.tight_layout(w_pad=1.0)
     return fig
 
@@ -268,7 +284,7 @@ def fig_exact():
         ax.set_xlabel("Load (multiple of reference)")
         ax.margins(x=0.08, y=0.06)
     axes[0].set_ylabel("Extra rejected tasks (%)")
-    axes[0].set_title("Carbon-greedy rejects more than needed under load")
+    axes[0].set_title("Under load, carbon-greedy rejects more")
     axes[0].legend(title="Allowance", loc="upper left", title_fontsize=8)
     axes[1].set_ylabel("Carbon above exact (%)")
     axes[1].set_title("At equal rejections, within 10 % of exact")
@@ -278,6 +294,7 @@ def fig_exact():
     for a in missing:
         axes[1].text(pos[loads[-1]] + offs[a], 0, "n.d.", ha="center", va="bottom",
                      fontsize=7, color="#6B6B6B")
+    label_panels(axes)
     fig.tight_layout(w_pad=1.5)
     return fig
 
@@ -353,10 +370,14 @@ def fig_by_home(tab: pd.DataFrame, dest_share: pd.DataFrame):
                edgecolor="white", lw=0, label=f"{a:.0f} ms")
     ax.legend(title="Allowance", loc="upper left", title_fontsize=8)
     ax.set_xticks(x)
-    ax.set_xticklabels([s.replace("edge-", "").replace("cloud-", "cloud\n") for s in sites],
-                       rotation=90)
+    missing = [s for s in sites if s.startswith("cloud-") and s not in SITE_LABEL]
+    if missing:
+        raise SystemExit(f"ERROR: no display name for cloud site(s) {missing}")
+    ax.set_xticklabels([SITE_LABEL.get(s, s.replace("edge-", "")) for s in sites],
+                       rotation=60, ha="right", rotation_mode="anchor")
     ax.set_ylabel("Share of all tasks run there (%)")
     ax.set_title("At 80 ms most work moves to BPAT")
+    label_panels(axes)
     fig.tight_layout(w_pad=1.5)
     return fig
 
@@ -411,7 +432,7 @@ def fig_bpat(tab: pd.DataFrame):
              "closed": ("#c4661f", "s", "--", "BPAT closed to other regions")}
     titles = {"dynamic": "Dynamic: BPAT carries it",
               "off_when_empty": "Hosts off when empty",
-              "always_on": "Always on: negative without BPAT"}
+              "always_on": "Always on: negative if closed"}
     for ax, b in zip(axes, BASES):
         for case, (col, mk, ls, label) in style.items():
             g = tab[(tab["bpat_destination"] == case) & (tab["basis"] == b)].sort_values("allowance_ms")
@@ -425,6 +446,7 @@ def fig_bpat(tab: pd.DataFrame):
         ax.margins(x=0.04, y=0.06)
     axes[0].set_ylabel("Saving vs local-only (%)")
     handles, labels = axes[0].get_legend_handles_labels()
+    label_panels(axes)
     fig.tight_layout(w_pad=1.2, rect=(0, 0.1, 1, 1))
     fig.legend(handles, labels, loc="lower center", ncol=2, bbox_to_anchor=(0.5, 0.0))
     return fig
